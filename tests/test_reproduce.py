@@ -40,8 +40,14 @@ class Reproduction(unittest.TestCase):
         row, masks = score.grade(test, base)
         self.assertEqual((row["low"], row["by_cpu"], row["pass40"]), (40, "40|40|0|0", 1))
         self.assertEqual(masks[0], 3)
+        self.assertEqual(set(row), {"case", *score.COLUMNS})
+        self.assertEqual(row["pass_unlimited"], 1)
         test["windows"][40] = [100, 100, 100, 89]
-        self.assertEqual(score.grade(test, base)[0]["pass40"], 0)
+        restricted, _ = score.grade(test, base)
+        self.assertEqual(restricted["pass40"], 0)
+        self.assertEqual(restricted["pass_unlimited"], 1)
+        self.assertEqual(score.grade(base | dict(grants=[0,0], tiles=[0,0], isp=0, display=0),
+                                     base)[0]["pass_unlimited"], "")
         test["mapping"] = {"changed": True}
         with self.assertRaises(ValueError):
             score.grade(test, base)
@@ -68,6 +74,39 @@ class Reproduction(unittest.TestCase):
                 print(json.dumps(snapshot), file=stream)
             with self.assertRaises(ValueError):
                 score.extract(p, "x-75-F40")
+
+    def test_summary_export_and_strict_comparison(self):
+        from contextlib import redirect_stdout
+        import io
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            expected = folder/"published"
+            expected.mkdir()
+            records = []
+            for role in score.ROLES:
+                baseline = role == "U"
+                records.append(dict(case="pair-"+role, mapping={}, windows=[[100]*4]*400,
+                                    tiles=[0,0] if baseline else [1,2],
+                                    grants=[0,0] if baseline else [20,40], isp=0, display=0,
+                                    widths=[0]*400 if role=="Multi12" else [], markers={}))
+            with redirect_stdout(io.StringIO()):
+                score.summarize(records, folder)
+            rows = score.read_csv(folder/"summary.csv")
+            with (ROOT/"results/summary.csv").open() as stream:
+                headers = csv.DictReader(stream).fieldnames
+            self.assertTrue(set(rows[0]).issubset(headers))
+            self.assertEqual([row["pass_unlimited"] for row in rows], [""]+["1"]*5)
+            score.write_csv(expected/"summary.csv", rows)
+            score.write_csv(expected/"widths.csv", score.read_csv(folder/"widths.csv"))
+            cases = {r["case"] for r in rows}
+            with redirect_stdout(io.StringIO()):
+                score.compare(folder, expected, cases)
+            for row in rows:
+                row["passunlimited"] = row.pop("pass_unlimited")
+            score.write_csv(folder/"summary.csv", rows)
+            with self.assertRaises(ValueError):
+                score.compare(folder, expected, cases)
+            self.assertEqual(len(score.read_csv(folder/"differences.csv")), 6)
 
     def test_reference_is_a_separate_check(self):
         with tempfile.TemporaryDirectory() as temp:

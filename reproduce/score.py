@@ -144,7 +144,8 @@ def grade(data, baseline):
                n0=data["tiles"][0], n1=data["tiles"][1], tiles=sum(data["tiles"]),
                isp=data["isp"], display=data["display"])
     for cap in (20, 40, 80, "unlimited"):
-        row[f"pass{cap}"] = "" if case.endswith("-U") else int(ok and (cap == "unlimited" or lo <= cap))
+        field = "pass_unlimited" if cap == "unlimited" else f"pass{cap}"
+        row[field] = "" if case.endswith("-U") else int(ok and (cap == "unlimited" or lo <= cap))
     return row, masks
 
 
