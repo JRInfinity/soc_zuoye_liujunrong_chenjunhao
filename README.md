@@ -8,7 +8,22 @@
 
 **源码导航**　[最终仿真系统](simulation/README.md) · [分阶段实验与清单说明](archive/README.md) · [完整源码清单](source-index.csv)
 
-## 运行模型
+## 从零运行 gem5
+
+请先阅读 [Ubuntu 依赖、构建与复现实验步骤](reproduce/README.md)。推荐 Ubuntu 22.04 x86-64，在 Linux 文件系统的全新下载目录执行。构建过程会获取指定提交的 gem5，应用七个文件的补丁，编译九个 CPU 程序并生成两份输入矩阵。
+
+```bash
+python3 reproduce/run.py plan
+python3 reproduce/run.py build --jobs 6
+python3 reproduce/run.py run --suite smoke --jobs 6
+python3 reproduce/run.py compare --suite smoke
+python3 reproduce/run.py run --suite full --jobs 10
+python3 reproduce/run.py compare --suite full
+```
+
+先对一个动态场景运行六种角色，再完成其余条件。并发数可降低。两步合计启动 144 次仿真。新测的窗口和汇总数据写入 `.gem5-run/full/`。只有单独的 `compare` 步骤会读取发表时的 [参考表](results/)。完整命令和参数见 [独立运行说明](reproduce/README.md)。
+
+## 仅检查模型和已有结果
 
 在仓库根目录使用 Python 3.10 或更新版本，只需要标准库。
 
@@ -36,7 +51,7 @@ python -m unittest discover -s tests -v
 
 [仿真源码与构建说明](simulation/README.md) 对应实际项目。早期实验见 [历史源码目录](archive/project/)，另有 [分阶段控制与分析代码](experiments/gem5/) 和 [本地核验程序](experiments/local/)。同名文件可能随实验阶段变化，复查最终算法请使用上表的 5.7F 目录。
 
-上面的 Python 命令可单独运行。完整仿真还要准备匹配版本的 gem5、RISC-V 工具链、构建目录和实验输入。仓库未包含上游完整源码、可执行文件或逐事件原始日志。
+历史脚本保留了当时的批次和归档核对逻辑。新环境请使用 [复现入口](reproduce/run.py)，无需旧实验目录、收据或二进制文件。上游源码在构建时获取。
 
 ## 从计数器到下一次授权
 

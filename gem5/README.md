@@ -39,3 +39,5 @@ actions = drive(advance_to, snapshot, budget, duration_us=40_000)
 `banks` 是 6 × 16 的整数元组，先放核 0 至核 3，再放两台 NPU。列索引为 `8 * rank + bank`。`cpu` 是 4 × 4 的整数元组，每行依次为已提交指令数、周期数、L1D 读目标数和累计等待时间（ps）。计数在计分区间内不能清零。测试 [test_event_loop](../tests/test_model.py) 使用模拟回调和设备对象检查这一顺序。
 
 本目录的设备文件和 [最终仿真目录](../simulation/hardware/soc_final_npu/) 一致。实际系统还使用 [gem5 内存控制器和缓存补丁](../simulation/hardware/gem5-final.patch)。构建基线、程序与各阶段依赖见[仿真源码说明](../simulation/README.md)。独立运行与结果复核见[项目首页](../README.md)。
+
+完整仿真可从 [独立运行步骤](../reproduce/README.md) 开始。

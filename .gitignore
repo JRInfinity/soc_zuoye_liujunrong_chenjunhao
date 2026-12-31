@@ -4,3 +4,4 @@ __pycache__/
 m5out/
 build/
 .pytest_cache/
+.gem5-run/

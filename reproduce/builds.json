@@ -1,0 +1,224 @@
+[
+  {
+    "target": "K20",
+    "source": "K20.S",
+    "source_sha256": "274fab5e3b7ccaae0df8dd0e2343ac09e0df3f3332783d35c4e74a4c25bf4e92",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "K20.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "K20",
+      "mapped.o"
+    ],
+    "elf_sha256": "785a5def47794223f3cc87c375ec0df9e3b2f2ac5e8c739ea97e500c341a4703"
+  },
+  {
+    "target": "K44",
+    "source": "K44.S",
+    "source_sha256": "9b96c4b2afa3725c424f61b56e47416abba2d27e037019532382fe0d1594fbc6",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "K44.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "K44",
+      "mapped.o"
+    ],
+    "elf_sha256": "745b991c6b9cbf6873775acd4de9c0ca8c3866eba275e7c9903a4f31cd4b838c"
+  },
+  {
+    "target": "K56",
+    "source": "K56.S",
+    "source_sha256": "0e03cdc6177d64c59104e709dd0a64862269d31439c2d3c343f0d08416614bca",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "K56.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "K56",
+      "mapped.o"
+    ],
+    "elf_sha256": "18af99ad11633f3d21adee84ecfa68b9f488f5db4c906b2dd15dd086fafed487"
+  },
+  {
+    "target": "L36",
+    "source": "L36.S",
+    "source_sha256": "6715934e4e7d78e961b99e6162fed988f3cdf48d800d34446e396764ff8379c4",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "L36.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "L36",
+      "mapped.o"
+    ],
+    "elf_sha256": "dc3fc9f373a9aa82576c4d0286c48f08eae8a2e2d3362bea1fcdf8692a07cc46"
+  },
+  {
+    "target": "T275",
+    "source": "T275.S",
+    "source_sha256": "78b69292b676670e7a496216544b9c2e7a4fe75f702edc132828de3cc4d8e025",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "T275.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "T275",
+      "mapped.o"
+    ],
+    "elf_sha256": "4456095540a5e3dbd93d0ac5ebab29ab1f25ebee31bf8a2dfb47715ddc600ee3"
+  },
+  {
+    "target": "T725",
+    "source": "T725.S",
+    "source_sha256": "781beab09f2f8e1b7bd5bfd2118fb2e439690704a28a46de653364f43b1df2a9",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "T725.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "T725",
+      "mapped.o"
+    ],
+    "elf_sha256": "a99bcefd288f62048bfcec425d0dab75e36020ac2d68cb1895f1be2edf24f3a4"
+  },
+  {
+    "target": "V5",
+    "source": "V5.S",
+    "source_sha256": "4d0dbf60a068371c1d84c3ec094e37097254548950480d4bfaf283455e24b5c3",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "mapped.o",
+      "V5.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-Tbss=0x11200",
+      "-o",
+      "V5",
+      "mapped.o"
+    ],
+    "elf_sha256": "52e70308ee1145851dfd8d8e69156fd9771142165906dae91d80e318d191d94f"
+  },
+  {
+    "target": "pointer-O",
+    "source": "pointer-O.S",
+    "source_sha256": "24ccb4307c50d5d556000d1be30acc6cfc07707b0ab8731d16e728a02f35315e",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "-o",
+      "pointer_chase.o",
+      "pointer-O.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-o",
+      "pointer-O",
+      "pointer_chase.o"
+    ],
+    "elf_sha256": "869849966c3b8989e139f75c972f1cc9d9fa660119f6b516331c912dd57e9367"
+  },
+  {
+    "target": "phase-main",
+    "source": "blind_dynamic.S",
+    "source_sha256": "8743465e84f63eb7412e137c44df04f1787bf5e6487a33dbb483db1a201feeb5",
+    "as": [
+      "riscv64-linux-gnu-as",
+      "-march=rv64im",
+      "-mabi=lp64",
+      "--defsym",
+      "EPOCH_NS=30000000",
+      "--defsym",
+      "PHASE_NS=500000",
+      "--defsym",
+      "FIRST_CPU1_NS=50000",
+      "--defsym",
+      "FIRST_CPU3_NS=300000",
+      "-o",
+      "blind-A.o",
+      "blind_dynamic.S"
+    ],
+    "ld": [
+      "riscv64-linux-gnu-ld",
+      "-m",
+      "elf64lriscv",
+      "-static",
+      "-o",
+      "phase-main",
+      "blind-A.o"
+    ],
+    "elf_sha256": "a500b25e442f5ad00b96bb743d8a644fb7244999dc128a37e29d6baba644d722"
+  }
+]
