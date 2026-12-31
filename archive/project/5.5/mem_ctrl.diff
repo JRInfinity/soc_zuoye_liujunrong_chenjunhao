@@ -1,0 +1,28 @@
+--- a/src/mem/mem_ctrl.cc
++++ b/src/mem/mem_ctrl.cc
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include "mem/mem_ctrl.hh"
++#include <fstream>
+ 
+ #include "base/trace.hh"
+ #include "debug/DRAM.hh"
+@@ -830,6 +831,17 @@
+     const auto id = packet.requestorId();
+     auto &source = probeBySource.at(id)[direction];
+     ++source.selected;
++    // SOC55, observation only. Run cwd is a fresh attempt. Probe schema
++    // independently asserts requestor 6 is cpu0.data. No event is inserted.
++    if (id == 6 && direction == 0) {
++        static std::ofstream stream("cpu0_service.bin",
++            std::ios::binary | std::ios::out);
++        const uint64_t record[8] = {curTick(), packet.entryTime, column_at,
++            packet.readyTime, packet.addr, packet.rank, packet.bank, packet.row};
++        stream.write(reinterpret_cast<const char *>(record), sizeof(record));
++        panic_if(!stream, "SOC55 error writing CPU0 service trace");
++    }
++
+     source.usefulBytes += packet.size;
+     source.burstBytes += burst_bytes;
+     source.latestColumn = std::max(source.latestColumn, column_at);

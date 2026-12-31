@@ -1,0 +1,522 @@
+--- a/soc_final_npu/TileNpu.py
++++ b/soc_final_npu/TileNpu.py
+@@ -11,7 +11,8 @@
+     cxx_exports = [PyBindMethod("start"), PyBindMethod("startShared"),
+                    PyBindMethod("physicalBase"), PyBindMethod("sampleWait"),
+                    PyBindMethod("beginProgressWindow"),
+-                   PyBindMethod("setTraceWindow"), PyBindMethod("dumpDmaState")]
++                   PyBindMethod("setTraceWindow"), PyBindMethod("dumpDmaState"),
++                   PyBindMethod("probeDmaSnapshot")]
+ 
+     dma = RequestPort("64-byte non-cacheable timing requests")
+     system = Param.System(Parent.any, "Shared system")
+@@ -56,7 +57,8 @@
+     type = "NpuDmaBudget"
+     cxx_header = "soc_final_npu/dma_budget.hh"
+     cxx_class = "gem5::NpuDmaBudget"
+-    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles")]
++    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles"),
++                   PyBindMethod("setProbeGate"), PyBindMethod("probeGateSnapshot")]
+ 
+     clients = VectorParam.TileNpu([], "NPUs eligible for an issue slot")
+     streams = VectorParam.StreamDma([], "Real-time streams eligible for issue")
+--- a/soc_final_npu/dma_budget.hh
++++ b/soc_final_npu/dma_budget.hh
+@@ -2,6 +2,7 @@
+ #define __SOC_FINAL_DMA_BUDGET_HH__
+ 
+ #include <vector>
++#include <array>
+ #include <tuple>
+ #include "base/statistics.hh"
+ #include "params/NpuDmaBudget.hh"
+@@ -19,6 +20,8 @@
+     void init() override;
+     void start();
+     void setPeriodCycles(unsigned cycles);
++    void setProbeGate(unsigned mask, bool borrow);
++    std::vector<uint64_t> probeGateSnapshot() const;
+ 
+   private:
+     void step();
+@@ -38,6 +41,12 @@
+     unsigned periodCycles;
+     unsigned turn = 0;
+     unsigned npuTurn = 0;
++    unsigned probeMask = 0;
++    bool probeBorrow = false;
++    uint64_t probeNaturalIdle = 0, probeGateIdle = 0;
++    std::array<uint64_t, 4> probeCandidates{}, probeGrants{};
++    std::array<uint64_t, 2> probeBlocked{}, probeBorrowed{};
++
+     std::vector<SocDmaClient *> sources;
+     std::vector<unsigned> ages;
+     std::vector<std::tuple<Tick, unsigned, unsigned>> pendingMedia;
+--- a/soc_final_npu/dma_budget.cc
++++ b/soc_final_npu/dma_budget.cc
+@@ -63,6 +63,37 @@
+ {
+     fatal_if(!cycles, "DMA budget period must be positive");
+     periodCycles = cycles;
++}
++
++void
++NpuDmaBudget::setProbeGate(unsigned mask, bool borrow)
++{
++    fatal_if(mask > 3 || params().clients.size() != 2 ||
++             params().streams.size() != 2 || !params().real_time ||
++             params().dynamic || params().media_guard_tail ||
++             params().npu_round_robin,
++             "Probe gate requires the two-NPU, two-stream static RT model");
++    probeMask = mask;
++    probeBorrow = borrow;
++}
++
++std::vector<uint64_t>
++NpuDmaBudget::probeGateSnapshot() const
++{
++    std::vector<uint64_t> result = {
++        curTick(), probeMask, probeBorrow, turn,
++        issueEvent.scheduled() ? issueEvent.when() : 0,
++        periodCycles, uint64_t(stats.slots.value()),
++        uint64_t(stats.grants.value()), probeNaturalIdle, probeGateIdle
++    };
++    const auto append = [&result](const auto &counts) {
++        result.insert(result.end(), counts.begin(), counts.end());
++    };
++    append(probeCandidates);
++    append(probeBlocked);
++    append(probeBorrowed);
++    append(probeGrants);
++    return result;
+ }
+ 
+ std::optional<unsigned>
+@@ -156,6 +187,30 @@
+             }
+         }
+     }
++    const auto original = selected;
++    const bool audit = params().real_time && npus == 2 && sources.size() == 4;
++    if (audit) {
++        if (original)
++            ++probeCandidates[*original];
++        else
++            ++probeNaturalIdle;
++    }
++    if (original && *original < npus && (probeMask & (1U << *original))) {
++        ++probeBlocked[*original];
++        selected.reset();
++        const unsigned peer = 1 - *original;
++        if (probeBorrow && !(probeMask & (1U << peer)) &&
++            sources[peer]->dmaDeadline()) {
++            selected = peer;
++            ++probeBorrowed[peer];
++        } else {
++            ++probeGateIdle;
++        }
++    }
++    if (audit && selected)
++        ++probeGrants[*selected];
++    panic_if(selected && *selected < npus && (probeMask & (1U << *selected)),
++             "Masked NPU selected after probe gate");
+     for (unsigned index = 0; index < sources.size(); ++index)
+         sources[index]->observeDmaChoice(selected == index);
+     if (selected) {
+@@ -168,7 +223,7 @@
+         sources[*selected]->grantDma();
+     }
+     // An unused fixed slot expires. On a deadline tie, start with the next peer.
+-    turn = (selected.value_or(turn) + 1) % sources.size();
++    turn = (selected.value_or(original.value_or(turn)) + 1) % sources.size();
+     schedule(issueEvent, clockEdge(Cycles(periodCycles)));
+ }
+ 
+--- a/soc_final_npu/tile_npu.hh
++++ b/soc_final_npu/tile_npu.hh
+@@ -28,6 +28,7 @@
+     void beginProgressWindow();
+     void setTraceWindow(Tick until);
+     void dumpDmaState() const;
++    std::vector<uint64_t> probeDmaSnapshot() const;
+     void attachBudget() override;
+     std::optional<Tick> dmaDeadline() const override;
+     void observeDmaChoice(bool selected) override;
+@@ -154,6 +155,7 @@
+     Tick stateSince = 0;
+     std::optional<Tick> lastProgress;
+     Tick longestGap = 0;
++    Tick probeLastAccept = 0, probeLastResponse = 0;
+     ComputeState computeState = ComputeState::Inactive;
+     std::optional<Tick> traceUntil;
+ };
+--- a/soc_final_npu/tile_npu.cc
++++ b/soc_final_npu/tile_npu.cc
+@@ -208,6 +208,16 @@
+     traceUntil = until;
+ }
+ 
++std::vector<uint64_t>
++TileNpu::probeDmaSnapshot() const
++{
++    return {inFlight, uint64_t(bool(blocked)), completed, nextCompute, nextFetch,
++            uint64_t(stats.newRequests.value()), uint64_t(stats.readRequests.value()),
++            uint64_t(stats.writeRequests.value()), uint64_t(stats.readResponses.value()),
++            uint64_t(stats.writeResponses.value()), uint64_t(stats.rejected.value()),
++            uint64_t(stats.retries.value()), probeLastAccept, probeLastResponse, base};
++}
++
+ void
+ TileNpu::dumpDmaState() const
+ {
+@@ -483,6 +493,7 @@
+     }
+     blocked = nullptr;
+     ++inFlight;
++    probeLastAccept = curTick();
+     if (write) {
+         transfer->acceptTick = curTick();
+         stats.writeGrantToAcceptTicks += curTick() - transfer->grantTick;
+@@ -512,6 +523,7 @@
+     std::unique_ptr<Packet> response(packet);
+     std::unique_ptr<Transfer> transfer(static_cast<Transfer *>(packet->popSenderState()));
+     --inFlight;
++    probeLastResponse = curTick();
+     if (transfer->kind == Kind::Output) {
+         ++stats.writeResponses;
+         stats.writeAcceptToResponseTicks += curTick() - transfer->acceptTick;
+--- a/gem5/src/mem/MemCtrl.py
++++ b/gem5/src/mem/MemCtrl.py
+@@ -39,6 +39,7 @@
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ from m5.citations import add_citation
++from m5.SimObject import PyBindMethod
+ from m5.objects.QoSMemCtrl import *
+ from m5.params import *
+ from m5.proxy import *
+@@ -58,6 +59,9 @@
+     type = "MemCtrl"
+     cxx_header = "mem/mem_ctrl.hh"
+     cxx_class = "gem5::memory::MemCtrl"
++    cxx_exports = [PyBindMethod("enableProbeAudit"), PyBindMethod("probeRequestors"),
++                   PyBindMethod("probeMemorySnapshot"), PyBindMethod("probeBankSnapshot"),
++                   PyBindMethod("probeEvictions")]
+ 
+     # single-ported on the system interface side, instantiate with a
+     # bus in front of the controller for multiple ports
+--- a/gem5/src/mem/cache/Cache.py
++++ b/gem5/src/mem/cache/Cache.py
+@@ -43,7 +43,7 @@
+ from m5.objects.Tags import *
+ from m5.params import *
+ from m5.proxy import *
+-from m5.SimObject import SimObject
++from m5.SimObject import PyBindMethod, SimObject
+ 
+ 
+ # Enum for cache clusivity, currently mostly inclusive or mostly
+@@ -174,6 +174,7 @@
+     type = "Cache"
+     cxx_header = "mem/cache/cache.hh"
+     cxx_class = "gem5::Cache"
++    cxx_exports = [PyBindMethod("enableReadTargetProbe"), PyBindMethod("readTargetSnapshot")]
+ 
+ 
+ class NoncoherentCache(BaseCache):
+--- a/gem5/src/mem/cache/cache.hh
++++ b/gem5/src/mem/cache/cache.hh
+@@ -66,6 +66,15 @@
+  */
+ class Cache : public BaseCache
+ {
++  public:
++    void enableReadTargetProbe(std::string requestor, Tick epoch, Tick window);
++    std::vector<uint64_t> readTargetSnapshot();
++  private:
++    RequestorID targetProbeId = Request::invldRequestorId;
++    Tick targetProbeEpoch = 0, targetProbeWindow = 0;
++    uint64_t targetProbeCount = 0, targetProbeLatency = 0;
++    uint64_t targetProbeCrossCount = 0, targetProbeCrossLatency = 0;
++
+   protected:
+     /**
+      * This cache should allocate a block on a line-sized write miss.
+--- a/gem5/src/mem/cache/cache.cc
++++ b/gem5/src/mem/cache/cache.cc
+@@ -697,6 +697,27 @@
+ 
+ 
+ void
++Cache::enableReadTargetProbe(std::string requestor, Tick epoch, Tick window)
++{
++    targetProbeId = system->lookupRequestorId(requestor);
++    fatal_if(targetProbeId >= system->maxRequestors() || !window,
++             "Invalid L1D target probe requestor or window");
++    targetProbeEpoch = epoch;
++    targetProbeWindow = window;
++}
++
++std::vector<uint64_t>
++Cache::readTargetSnapshot()
++{
++    fatal_if(!targetProbeWindow, "Read target probe is not enabled");
++    auto &native = *stats.cmd[MemCmd::ReadReq];
++    return {targetProbeCount, targetProbeLatency,
++            targetProbeCrossCount, targetProbeCrossLatency,
++            uint64_t(native.misses[targetProbeId].value()),
++            uint64_t(native.missLatency[targetProbeId].value())};
++}
++
++void
+ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
+ {
+     QueueEntry::Target *initial_tgt = mshr->getTarget();
+@@ -818,6 +839,21 @@
+                 stats.cmdStats(tgt_pkt)
+                     .missLatency[tgt_pkt->req->requestorId()] +=
+                     completion_time - target.recvTime;
++
++                if (targetProbeWindow && tgt_pkt->cmd == MemCmd::ReadReq &&
++                    tgt_pkt->req->requestorId() == targetProbeId &&
++                    curTick() > targetProbeEpoch) {
++                    const Tick delay = completion_time - target.recvTime;
++                    const Tick left = targetProbeEpoch +
++                        ((curTick() - targetProbeEpoch - 1) / targetProbeWindow)
++                        * targetProbeWindow;
++                    ++targetProbeCount;
++                    targetProbeLatency += delay;
++                    if (target.recvTime < left) {
++                        ++targetProbeCrossCount;
++                        targetProbeCrossLatency += delay;
++                    }
++                }
+ 
+                 if (tgt_pkt->cmd == MemCmd::LockedRMWReadReq) {
+                     // We're going to leave a target in the MSHR until the
+--- a/gem5/src/mem/mem_ctrl.hh
++++ b/gem5/src/mem/mem_ctrl.hh
+@@ -56,6 +56,9 @@
+ #include "base/statistics.hh"
+ #include "enums/MemSched.hh"
+ #include "mem/qos/mem_ctrl.hh"
++#include <array>
++#include <map>
++#include <tuple>
+ #include "mem/qport.hh"
+ #include "params/MemCtrl.hh"
+ #include "sim/eventq.hh"
+@@ -245,6 +248,31 @@
+  */
+ class MemCtrl : public qos::MemCtrl
+ {
++  public:
++    void enableProbeAudit();
++    std::vector<std::string> probeRequestors() const;
++    std::vector<uint64_t> probeMemorySnapshot() const;
++    std::vector<std::vector<uint64_t>> probeBankSnapshot() const;
++    std::vector<std::vector<uint64_t>> probeEvictions() const;
++    void recordProbeBurst(const MemPacket &packet, unsigned row_state,
++                          Tick column_at, unsigned burst_bytes);
++
++  private:
++    struct ProbeDirection {
++        uint64_t ingress = 0, forwardedOrMerged = 0, rejected = 0;
++        uint64_t selected = 0, usefulBytes = 0, burstBytes = 0;
++        Tick latestColumn = 0, latestDataEnd = 0;
++    };
++    // Direction 0 is read, direction 1 is write. Rows are actual open-row
++    // states seen by the DRAM interface just before it decides PRE/ACT.
++    using ProbeBankKey = std::tuple<RequestorID, unsigned, unsigned, unsigned>;
++    using ProbeEvictionKey = std::tuple<RequestorID, RequestorID,
++                                        unsigned, unsigned>;
++    std::vector<std::array<ProbeDirection, 2>> probeBySource;
++    std::map<ProbeBankKey, std::array<uint64_t, 10>> probeBanks;
++    std::map<std::pair<unsigned, unsigned>, RequestorID> probeOpeners;
++    std::map<ProbeEvictionKey, uint64_t> probeReplacements;
++
+   protected:
+ 
+     // For now, make use of a queued response port to avoid dealing with
+--- a/gem5/src/mem/mem_ctrl.cc
++++ b/gem5/src/mem/mem_ctrl.cc
+@@ -214,6 +214,8 @@
+         stats.readPktSize[ceilLog2(size)]++;
+         stats.readBursts++;
+         stats.requestorReadAccesses[pkt->requestorId()]++;
++        if (!probeBySource.empty())
++            ++probeBySource.at(pkt->requestorId())[0].ingress;
+ 
+         // First check write buffer to see if the data is already at
+         // the controller
+@@ -231,6 +233,8 @@
+ 
+                         foundInWrQ = true;
+                         stats.servicedByWrQ++;
++                        if (!probeBySource.empty())
++                            ++probeBySource.at(pkt->requestorId())[0].forwardedOrMerged;
+                         pktsServicedByWrQ++;
+                         DPRINTF(MemCtrl,
+                                 "Read to addr %#x with size %d serviced by "
+@@ -320,6 +324,8 @@
+         stats.writePktSize[ceilLog2(size)]++;
+         stats.writeBursts++;
+         stats.requestorWriteAccesses[pkt->requestorId()]++;
++        if (!probeBySource.empty())
++            ++probeBySource.at(pkt->requestorId())[1].ingress;
+ 
+         // see if we can merge with an existing item in the write
+         // queue and keep track of whether we have merged or not
+@@ -364,6 +370,8 @@
+             // keep track of the fact that this burst effectively
+             // disappeared as it was merged with an existing one
+             stats.mergedWrBursts++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[1].forwardedOrMerged;
+         }
+ 
+         // Starting address of next memory pkt (aligned to burst_size boundary)
+@@ -446,6 +454,8 @@
+             // remember that we have to retry this port
+             retryWrReq = true;
+             stats.numWrRetry++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[1].rejected;
+             return false;
+         } else {
+             addToWriteQueue(pkt, pkt_count, dram);
+@@ -466,6 +476,8 @@
+             // remember that we have to retry this port
+             retryRdReq = true;
+             stats.numRdRetry++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[0].rejected;
+             return false;
+         } else {
+             if (!addToReadQueue(pkt, pkt_count, dram)) {
+@@ -792,6 +804,106 @@
+     }
+ }
+ 
++void
++MemCtrl::enableProbeAudit()
++{
++    fatal_if(!probeBySource.empty(), "MemCtrl audit already enabled");
++    probeBySource.resize(system()->maxRequestors());
++}
++
++std::vector<std::string>
++MemCtrl::probeRequestors() const
++{
++    std::vector<std::string> names;
++    for (size_t id = 0; id < probeBySource.size(); ++id)
++        names.push_back(system()->getRequestorName(id));
++    return names;
++}
++
++void
++MemCtrl::recordProbeBurst(const MemPacket &packet, unsigned row_state,
++                          Tick column_at, unsigned burst_bytes)
++{
++    if (probeBySource.empty())
++        return;
++    const unsigned direction = packet.isRead() ? 0 : 1;
++    const auto id = packet.requestorId();
++    auto &source = probeBySource.at(id)[direction];
++    ++source.selected;
++    source.usefulBytes += packet.size;
++    source.burstBytes += burst_bytes;
++    source.latestColumn = std::max(source.latestColumn, column_at);
++    source.latestDataEnd = std::max(source.latestDataEnd, packet.readyTime);
++    const unsigned rank = packet.rank;
++    const unsigned bank = packet.bank;
++    const auto pair = std::make_pair(rank, bank);
++    auto &counters = probeBanks[{id, direction, rank, bank}];
++    ++counters[0];                  // Scheduled burst
++    ++counters.at(1 + row_state);  // Hit / no open row / different row
++    counters[4] += curTick() - packet.entryTime;
++    counters[5] += column_at - packet.entryTime;
++    counters[6] += packet.readyTime - packet.entryTime;
++    counters[7] += totalReadQueueSize;
++    counters[8] += totalWriteQueueSize;
++    counters[9] += packet.size;
++    if (row_state != 0) {
++        const auto before = probeOpeners.find(pair);
++        if (row_state == 2) {
++            const RequestorID opener = before != probeOpeners.end()
++                ? before->second : Request::invldRequestorId;
++            ++probeReplacements[{opener, id, rank, bank}];
++        }
++        probeOpeners[pair] = id;
++    }
++}
++
++std::vector<uint64_t>
++MemCtrl::probeMemorySnapshot() const
++{
++    std::vector<std::array<uint64_t, 2>> pending(probeBySource.size());
++    for (const auto &q : readQueue)
++        for (const auto *packet : q)
++            ++pending.at(packet->requestorId())[0];
++    for (const auto &q : writeQueue)
++        for (const auto *packet : q)
++            ++pending.at(packet->requestorId())[1];
++    std::vector<uint64_t> result = {curTick(), totalReadQueueSize,
++                                    totalWriteQueueSize, respQueue.size()};
++    for (size_t i = 0; i < probeBySource.size(); ++i) {
++        for (unsigned direction = 0; direction < 2; ++direction) {
++            const auto &s = probeBySource[i][direction];
++            result.insert(result.end(), {pending[i][direction],
++                s.latestColumn, s.latestDataEnd, s.ingress, s.forwardedOrMerged,
++                s.rejected, s.selected, s.usefulBytes, s.burstBytes});
++        }
++    }
++    return result;
++}
++
++std::vector<std::vector<uint64_t>>
++MemCtrl::probeBankSnapshot() const
++{
++    std::vector<std::vector<uint64_t>> rows;
++    for (const auto &[key, c] : probeBanks) {
++        const auto &[id, direction, rank, bank] = key;
++        auto &row = rows.emplace_back(std::initializer_list<uint64_t>{
++            id, direction, rank, bank});
++        row.insert(row.end(), c.begin(), c.end());
++    }
++    return rows;
++}
++
++std::vector<std::vector<uint64_t>>
++MemCtrl::probeEvictions() const
++{
++    std::vector<std::vector<uint64_t>> rows;
++    for (const auto &[key, count] : probeReplacements) {
++        const auto &[opener, issuer, rank, bank] = key;
++        rows.push_back({opener, issuer, rank, bank, count});
++    }
++    return rows;
++}
++
+ Tick
+ MemCtrl::doBurstAccess(MemPacket* mem_pkt, MemInterface* mem_intr)
+ {
+--- a/gem5/src/mem/dram_interface.cc
++++ b/gem5/src/mem/dram_interface.cc
+@@ -368,6 +368,8 @@
+ 
+     // for the state we need to track if it is a row hit or not
+     bool row_hit = true;
++    const unsigned probe_row_state = bank_ref.openRow == mem_pkt->row ? 0 :
++                                    (bank_ref.openRow == Bank::NO_ROW ? 1 : 2);
+ 
+     // Determine the access latency and update the bank state
+     if (bank_ref.openRow == mem_pkt->row) {
+@@ -429,6 +431,7 @@
+     } else {
+         mem_pkt->readyTime = cmd_at + tWL + tBURST;
+     }
++    ctrl->recordProbeBurst(*mem_pkt, probe_row_state, cmd_at, burstSize);
+ 
+     rank_ref.lastBurstTick = cmd_at;
+ 

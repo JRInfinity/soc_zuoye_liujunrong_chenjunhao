@@ -6,16 +6,20 @@
 
 在冻结参数后的 24 组新条件中，Multi12 有 **22 组**同时满足 CPU 和视频约束。固定 40 周期方案通过 9 组。两组失败条件和吞吐代价见下文。
 
+**源码导航**　[最终仿真系统](simulation/README.md) · [分阶段实验与清单说明](archive/README.md) · [完整源码清单](source-index.csv)
+
 ## 运行模型
 
 在仓库根目录使用 Python 3.10 或更新版本，只需要标准库。
 
 ```bash
+python check_sources.py
 python demo.py
 python verify_results.py
 python -m unittest discover -s tests -v
 ```
 
+- [check_sources.py](check_sources.py) 逐项校验台式机源码清单对应的 1,661 个路径，包括 865 份独立源码和补丁、796 个复用路径。
 - [demo.py](demo.py) 固定 Bank 位置，依次模拟单核读取、双核读取、密集读取和纯计算。查看 `pause_us` 列，可以看到 4 → 12 → 20 → 0 μs。输入为合成计数，输出的授权次数只用于演示。
 - [verify_results.py](verify_results.py) 从 [gem5 实验汇总](results/) 重新计算达标数、共同达标条件下的完成块数和两组失败条件。
 - [tests/test_model.py](tests/test_model.py) 检查阈值、样本不足、分支优先级、轮换顺序、时间边界及评分规则。
@@ -30,7 +34,7 @@ python -m unittest discover -s tests -v
 | 根据读取行为怎么限速？ | [Multi12 决策函数](simulation/project/5.7F/activity_control_e.py) · [采样与限速时序](simulation/project/5.7F/activity_driver_f.py) · [C++ 授权器](simulation/hardware/soc_final_npu/dma_budget.cc) |
 | 如何安排实验、检查结果？ | [5.7F 实验调度](simulation/project/5.7F/dispatchF.py) · [独立复核](simulation/project/5.7F/verifyF.py) · [本地汇总检查](verify_results.py) |
 
-[仿真源码与构建说明](simulation/README.md) 对应实际项目。早期策略及分析见 [分阶段实验代码](experiments/gem5/) 和 [本地分析与核验程序](experiments/local/)。同名文件可能随实验阶段变化，复查最终算法请使用上表的 5.7F 目录。
+[仿真源码与构建说明](simulation/README.md) 对应实际项目。早期实验见 [历史源码目录](archive/project/)，另有 [分阶段控制与分析代码](experiments/gem5/) 和 [本地核验程序](experiments/local/)。同名文件可能随实验阶段变化，复查最终算法请使用上表的 5.7F 目录。
 
 上面的 Python 命令可单独运行。完整仿真还要准备匹配版本的 gem5、RISC-V 工具链、构建目录和实验输入。仓库未包含上游完整源码、可执行文件或逐事件原始日志。
 

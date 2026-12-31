@@ -1,0 +1,211 @@
+--- a/soc_final_npu/TileNpu.py
++++ b/soc_final_npu/TileNpu.py
+@@ -12,7 +12,9 @@
+                    PyBindMethod("physicalBase"), PyBindMethod("sampleWait"),
+                    PyBindMethod("beginProgressWindow"),
+                    PyBindMethod("setTraceWindow"), PyBindMethod("dumpDmaState"),
+-                   PyBindMethod("probeDmaSnapshot")]
++                   PyBindMethod("probeDmaSnapshot"), PyBindMethod("trialPoolBase"),
++                   PyBindMethod("setPageLayout"), PyBindMethod("mappedPages"),
++                   PyBindMethod("verifiedRingSlots")]
+ 
+     dma = RequestPort("64-byte non-cacheable timing requests")
+     system = Param.System(Parent.any, "Shared system")
+@@ -21,6 +23,9 @@
+     max_in_flight = Param.Unsigned(8, "Outstanding timing transactions")
+     output_ring_tiles = Param.Unsigned(2, "Number of output tile addresses in the DMA ring")
+     reserved_pages = Param.Unsigned(1, "Contiguous private physical pages reserved at init")
++    trial_pool_pages = Param.Unsigned(0, "Private physical pages for the mapping experiment")
++    trial_npu_pages = Param.Unsigned(0, "Initial trial pool pages eligible for NPU mapping")
++    verify_ring_file = Param.String("", "Dump first acknowledged output for each slot (short functional run)")
+     pair_limit = Param.Unsigned(1, "Number of tile pairs, zero for continuous operation")
+     input_file = Param.String("", "Raw INT8 matrices W, X0, X1")
+     output_file = Param.String("", "Optional dump of Y0, Y1 after write responses")
+--- a/soc_final_npu/tile_npu.hh
++++ b/soc_final_npu/tile_npu.hh
+@@ -4,6 +4,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/statistics.hh"
+ #include "mem/port.hh"
+@@ -23,7 +24,12 @@
+     void init() override;
+     void start();
+     void startShared();
+-    Addr physicalBase() const { return base; }
++    Addr physicalBase() const { return dmaAddress(0); }
++    Addr trialPoolBase() const { return trialBase; }
++    void setPageLayout(TileNpu *peer, const std::vector<Addr> &first,
++                       const std::vector<Addr> &second);
++    std::vector<Addr> mappedPages() const { return dmaPages; }
++    unsigned verifiedRingSlots() const { return ringChecks; }
+     void sampleWait();
+     void beginProgressWindow();
+     void setTraceWindow(Tick until);
+@@ -132,6 +138,8 @@
+     void writeEvent(const char *label, unsigned slot, unsigned line) const;
+     bool detailEnabled() const;
+     Addr address(Kind kind, unsigned index) const;
++    Addr dmaAddress(Addr offset) const;
++    void inspectRing(unsigned slot, const Buffer<Output> &output);
+ 
+     DmaPort port;
+     const RequestorID requestor;
+@@ -146,7 +154,11 @@
+     uint64_t nextCompute = 0;
+     uint64_t nextFetch = 0;
+     uint64_t completed = 0;
+-    Addr base = 0;
++    Addr base = 0, trialBase = 0;
++    bool initialized = false;
++    std::vector<Addr> dmaPages;
++    std::array<bool, 64> verifiedRing{};
++    unsigned ringChecks = 0;
+     PacketPtr blocked = nullptr;
+     std::optional<Tick> lastAttempt;
+     unsigned inFlight = 0;
+--- a/soc_final_npu/tile_npu.cc
++++ b/soc_final_npu/tile_npu.cc
+@@ -4,6 +4,8 @@
+ #include <fstream>
+ #include <iostream>
+ #include <memory>
++#include <set>
++#include <algorithm>
+ 
+ #include "base/logging.hh"
+ #include "mem/port_proxy.hh"
+@@ -90,18 +92,81 @@
+     base = workload->allocPhysPages(params().reserved_pages);
+     fatal_if(base % ReservedBytes || params().system->cacheLineSize() != Line,
+              "TileNpu requires a 4 KiB page and 64-byte cache lines");
++    fatal_if(params().trial_npu_pages > params().trial_pool_pages,
++             "Invalid NPU experiment pool partition");
++    if (params().trial_pool_pages)
++        trialBase = workload->allocPhysPages(params().trial_pool_pages);
++    initialized = true;
+     std::cout << "NPU_DMA_REGION base=" << base
+               << " bytes=" << uint64_t(params().reserved_pages) * ReservedBytes
+               << " name=" << name() << " requestor=" << requestor << '\n';
+ }
+ 
++void
++TileNpu::setPageLayout(TileNpu *peer, const std::vector<Addr> &first,
++                       const std::vector<Addr> &second)
++{
++    fatal_if(!peer || peer == this || params().system != peer->params().system ||
++             !initialized || !peer->initialized || curTick() != 0 ||
++             active || peer->active || inFlight || peer->inFlight || blocked ||
++             peer->blocked || !dmaPages.empty() || !peer->dmaPages.empty(),
++             "Install an NPU layout once, after both inits and before simulation");
++    fatal_if(first.size() != 17 || second.size() != 17 ||
++             params().output_ring_tiles != 64 || peer->params().output_ring_tiles != 64 ||
++             params().reserved_pages != 17 || peer->params().reserved_pages != 17,
++             "Mapped NPU instances require 64 output slots and 17 reserved pages each");
++    auto in_region = [](Addr page, Addr begin, unsigned count) {
++        return count && page >= begin &&
++            page - begin < Addr(count) * ReservedBytes;
++    };
++    std::set<Addr> pages;
++    for (const auto *map : {&first, &second}) {
++        for (Addr p : *map) {
++            fatal_if(p % ReservedBytes ||
++                     !(in_region(p, base, params().reserved_pages) ||
++                       in_region(p, peer->base, peer->params().reserved_pages) ||
++                       in_region(p, trialBase, params().trial_npu_pages) ||
++                       in_region(p, peer->trialBase, peer->params().trial_npu_pages)) ||
++                     !pages.insert(p).second,
++                     "NPU mapping page is unreserved, unaligned, or aliased");
++        }
++    }
++    dmaPages = first;
++    peer->dmaPages = second;
++    for (auto *npu : {this, peer}) {
++        std::set<Addr> lines;
++        auto check = [&lines](Addr addr) {
++            fatal_if(addr % Line || !lines.insert(addr).second,
++                     "NPU mapped DMA lines are aliased or unaligned");
++        };
++        for (unsigned i = 0; i < 3 * InputLines; ++i)
++            check(npu->dmaAddress(i * Line));
++        for (unsigned slot = 0; slot < 64; ++slot)
++            for (unsigned i = 0; i < OutputLines; ++i)
++                check(npu->address(Kind::Output, slot) + i * Line);
++        fatal_if(lines.size() != 1036, "Incomplete NPU output ring map");
++        std::cout << "NPU_DMA_ACTIVE name=" << npu->name()
++                  << " base=" << npu->physicalBase() << " pages=";
++        for (Addr p : npu->dmaPages)
++            std::cout << p << ',';
++        std::cout << '\n';
++    }
++}
++
++Addr
++TileNpu::dmaAddress(Addr offset) const
++{
++    return dmaPages.empty() ? base + offset :
++        dmaPages.at(offset / ReservedBytes) + offset % ReservedBytes;
++}
++
+ Addr
+ TileNpu::address(Kind kind, unsigned index) const
+ {
+     switch (kind) {
+-      case Kind::Weight: return base;
+-      case Kind::Input: return base + Addr(InputBytes) * (1 + index);
+-      case Kind::Output: return base + Addr(OutputBytes) * (1 + index);
++      case Kind::Weight: return dmaAddress(0);
++      case Kind::Input: return dmaAddress(Addr(InputBytes) * (1 + index));
++      case Kind::Output: return dmaAddress(Addr(OutputBytes) * (1 + index));
+     }
+     panic("Invalid DMA kind");
+ }
+@@ -115,7 +180,7 @@
+     file.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+     fatal_if(!file || file.peek() != std::char_traits<char>::eof(),
+              "TileNpu input must contain exactly three 16x16 INT8 matrices");
+-    params().system->physProxy.writeBlob(base, bytes.data(), bytes.size());
++    params().system->physProxy.writeBlob(physicalBase(), bytes.data(), bytes.size());
+     startShared();
+ }
+ 
+@@ -533,6 +598,8 @@
+             event("write_done", *output.tile);
+             if (detailEnabled())
+                 event("slot_release", *output.tile);
++            if (!params().verify_ring_file.empty())
++                inspectRing(static_cast<unsigned>(*output.tile % params().output_ring_tiles), output);
+             output = {};
+             ++completed;
+             ++stats.completedTiles;
+@@ -561,6 +628,27 @@
+ }
+ 
+ void
++TileNpu::inspectRing(unsigned slot, const Buffer<Output> &output)
++{
++    fatal_if(params().output_ring_tiles != verifiedRing.size(),
++             "Ring functional verification requires 64 slots");
++    if (verifiedRing.at(slot))
++        return;
++    Output bytes;
++    params().system->physProxy.readBlob(address(Kind::Output, slot),
++                                       bytes.data(), bytes.size());
++    fatal_if(bytes != output.data, "Mapped NPU memory differs from acknowledged tile data");
++    std::ofstream file(params().verify_ring_file, std::ios::binary | std::ios::app);
++    const std::array<uint8_t, 2> header{uint8_t(slot), uint8_t(*output.tile % 2)};
++    file.write(reinterpret_cast<const char *>(header.data()), header.size());
++    file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
++    file.close();
++    fatal_if(!file, "Could not save NPU ring functional evidence");
++    verifiedRing[slot] = true;
++    ++ringChecks;
++}
++
++void
+ TileNpu::finish()
+ {
+     panic_if(inFlight || blocked || computing, "TileNpu completed with pending transfers");

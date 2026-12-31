@@ -9,9 +9,9 @@ from pathlib import Path
 
 DIR = Path(__file__).resolve().parent
 PROJECT = DIR.parent
-OLD = PROJECT / "runs/phase-reversal-stage3.7rm3begk/cases/confirm1-original-rt/attempt-02"
+OLD = PROJECT / "runs/phase-reversal-stage3.public/cases/confirm1-original-rt/attempt-02"
 ORIGIN = (Path(__import__("os").environ.get("FINAL_GEM5_WORK", str(Path.home() / "soc-final-build"))))
-GEM5 = ORIGIN / "media-guard-build.3KMgsk/built.UtfDY6/gem5.opt"
+GEM5 = ORIGIN / "media-guard-build.public/built.public/gem5.opt"
 EXPECTED = "87bc455378ad8fc17499ac2b6311289adeed1336b307df66c206559dd0c4a09e"
 EPOCH_NS = 25_000_000
 
