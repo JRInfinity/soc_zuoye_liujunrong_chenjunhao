@@ -16,8 +16,8 @@ def cases_f():
             dual=x!='pointer-O'
             ident=p+'-'+h+('-X'+x+'-'+b if dual else '')+'-'+str(hz)
             for role in ('U','F40','P40','P12','Zero20','Multi12'):
-                c=FTest('dual' if dual else 'stream' if p=='V5' else 'chain',ident,role,MAP[h],2,'k' if p[0]=='K' else 'e',hz,50,'main',40000,p,h,x,b)
-                d=dict(**c.record(),program=p,bank=h,cpu2_program=x,cpu2_bank=b,seed_hex='0x69da093c113d3b27' if p.startswith('K') else '0x69da093c113d3b59',cpu2_seed='l' if x[0] in 'LT' else 'e',
+                c=FTest('dual' if dual else 'stream' if p=='V5' else 'chain',ident,role,MAP[h],2,'k',hz,50,'main',40000,p,h,x,b)
+                d=dict(**c.record(),program=p,bank=h,cpu2_program=x,cpu2_bank=b,seed_hex='0x69da093c113d3b27',cpu2_seed='l' if x[0] in 'LT' else 'k' if x=='V5' else 'e',cpu2_seed_hex='0x69da093c113d3bc9' if x[0] in 'LT' else '0x69da093c113d3b27' if x=='V5' else '0x69da093c113d3b59',
                   cpu0_stage_us='',cpu0_first_us='',cpu0_initial='',cpu0_ops=p[1:] if p.startswith('K') else '',cpu0_line_stride=5 if p=='V5' else '',
                   cpu2_stage_us=x[1:] if x.startswith('T') else '',cpu2_first_us={'T275':135,'T725':315}.get(x,''),phase='validation',stratum=strata,pair=pair)
                 yield c,d
@@ -59,7 +59,7 @@ def freeze():
     subprocess.run(['sha256sum','--quiet','-c','regress.sha256'],check=True)
     proofs=list(csv.DictReader(open('tables/regression.csv')))
     assert len(proofs)==8 and all(p['diff']=='0' for p in proofs)
-    files=['cases.csv','inputs.csv','planned.jsonl','PROTOCOL.md','freezeF.py','dispatchF.py','evidence/adapter.diff','analysis_plan.py','regress.pass','regress.sha256','tables/regression.csv','addrF.py','mapF.py','activity_driver_f.py','activity_control_e.py']
+    files=['shadow.json','shadowF.py','system_activity_shadow.py','cases.csv','inputs.csv','planned.jsonl','PROTOCOL.md','freezeF.py','dispatchF.py','evidence/adapter.diff','analysis_plan.py','regress.pass','regress.sha256','tables/regression.csv','addrF.py','mapF.py','activity_driver_f.py','activity_control_e.py']
     files+=[p.as_posix() for p in Path('.').glob('system_*_f.py')]
     files+=[p.as_posix() for p in Path('firmwareF').rglob('*') if p.is_file()]
     files+=[s.strip().split(None,1)[1] for s in open('regress.sha256')]

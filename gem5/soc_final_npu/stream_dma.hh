@@ -21,7 +21,6 @@ class StreamDma : public ClockedObject, public SocDmaClient
     void init() override;
     void start();
     std::vector<uint64_t> snapshot() const;
-    void dumpOutputAudit() const;
     void attachBudget() override { managed = true; }
     std::optional<Tick> dmaDeadline() const override;
     struct PendingMedia {

@@ -20,7 +20,19 @@ python -m unittest discover -s tests -v
 - [verify_results.py](verify_results.py) 从 [gem5 实验汇总](results/) 重新计算达标数、共同达标条件下的完成块数和两组失败条件。
 - [tests/test_model.py](tests/test_model.py) 检查阈值、样本不足、分支优先级、轮换顺序、时间边界及评分规则。
 
-这里提供可独立运行的调度模型、gem5 自定义设备源码和验证数据。完整的 gem5 修改树、固件与逐事件日志未随仓库发布。运行上述命令可以检查控制逻辑和复核统计，不能重新生成 144 次仿真的原始数据。
+## 项目源码入口
+
+| 研究问题 | 直接查看源码 |
+|---|---|
+| 四核、双 NPU 和视频设备在 gem5 中怎样连接？ | [最终系统配置](simulation/project/5.7F/system_activity_e_f.py) · [设备和内存观测补丁](simulation/hardware/) |
+| CPU 实际执行了哪些程序？ | [七份 RISC-V 汇编和生成器](simulation/project/5.7F/firmwareF/) · [早期动态负载](simulation/project/4.1/dynamic.S) |
+| 哪些核与 NPU 访问了相同的存储体？ | [分来源计数与重合度计算](simulation/project/5.7F/bank_control.py) |
+| 根据读取行为怎么限速？ | [Multi12 决策函数](simulation/project/5.7F/activity_control_e.py) · [采样与限速时序](simulation/project/5.7F/activity_driver_f.py) · [C++ 授权器](simulation/hardware/soc_final_npu/dma_budget.cc) |
+| 如何安排实验、检查结果？ | [5.7F 实验调度](simulation/project/5.7F/dispatchF.py) · [独立复核](simulation/project/5.7F/verifyF.py) · [本地汇总检查](verify_results.py) |
+
+[仿真源码与构建说明](simulation/README.md) 对应实际项目。早期策略及分析见 [分阶段实验代码](experiments/gem5/) 和 [本地分析与核验程序](experiments/local/)。同名文件可能随实验阶段变化，复查最终算法请使用上表的 5.7F 目录。
+
+上面的 Python 命令可单独运行。完整仿真还要准备匹配版本的 gem5、RISC-V 工具链、构建目录和实验输入。仓库未包含上游完整源码、可执行文件或逐事件原始日志。
 
 ## 从计数器到下一次授权
 

@@ -3,7 +3,7 @@ from analysis_plan import *
 from types import SimpleNamespace
 from archive_io import digest
 from native_support import parse_stats
-import subprocess
+import subprocess,sys
 key='K44-H0-XT275-H1-75-Multi12'
 def make():
     a=json.loads(next(r for r in open('planned.jsonl') if json.loads(r)['case']==key))['argv']

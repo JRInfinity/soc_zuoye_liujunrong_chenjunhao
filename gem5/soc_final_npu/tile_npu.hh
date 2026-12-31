@@ -24,15 +24,18 @@ class TileNpu : public ClockedObject, public SocDmaClient
     void init() override;
     void start();
     void startShared();
-    Addr physicalBase() const { return base; }
+    Addr physicalBase() const { return dmaAddress(0); }
+    Addr trialPoolBase() const { return trialBase; }
+    void setPageLayout(TileNpu *peer, const std::vector<Addr> &first,
+                       const std::vector<Addr> &second);
+    std::vector<Addr> mappedPages() const { return dmaPages; }
+    unsigned verifiedRingSlots() const { return ringChecks; }
     void sampleWait();
     void beginProgressWindow();
     void setTraceWindow(Tick until);
     void dumpDmaState() const;
-    void dumpPipelineState() const;
-    void enableOutputAudit();
-    void beginOutputWindow(bool rowMode);
-    void dumpOutputAudit() const;
+    std::vector<uint64_t> probeDmaSnapshot() const;
+    std::vector<uint64_t> requestStateSnapshot() const;
     void attachBudget() override;
     std::optional<Tick> dmaDeadline() const override;
     void observeDmaChoice(bool selected) override;
@@ -63,35 +66,6 @@ class TileNpu : public ClockedObject, public SocDmaClient
         std::optional<Tick> firstEligible;
     };
 
-    struct OutputBuffer : Buffer<Output>
-    {
-        std::array<Tick, OutputLines> rowReadyTicks{};
-        unsigned readyRows = 0;
-        Tick computeDoneTick = 0;
-        Tick computeStartTick = 0;
-        bool rowMode = false;
-        bool roiOrigin = false;
-    };
-
-    struct WriteWitness
-    {
-        Tick tick = 0, done = 0;
-        uint64_t tile = 0;
-        unsigned line = 0;
-    };
-
-    struct OutputAudit
-    {
-        uint64_t starts[2]{};
-        uint64_t finishes[2]{};
-        uint64_t readyRows = 0, earlyReady = 0, selected = 0, responses = 0;
-        uint64_t eligible = 0, candidates = 0, equalTick = 0;
-        uint64_t candidateWins = 0, equalWins = 0, early = 0, equalSelected = 0;
-        uint64_t oldReady = 0, oldSelected = 0, oldResponses = 0, oldCompleted = 0;
-        Tick earlyLead = 0;
-        std::optional<WriteWitness> firstEarly;
-    };
-
     enum class Kind { Weight, Input, Output };
     enum class ComputeState { Inactive, Computing, Input, Output, Both, Draining };
 
@@ -110,7 +84,10 @@ class TileNpu : public ClockedObject, public SocDmaClient
         unsigned line;
         Tick grantTick = 0;
         Tick acceptTick = 0;
-        Addr auditAddr = 0;
+        // SOC51-52 observational request evidence (never used by arbitration).
+        uint64_t evidenceId = 0, evidenceTile = 0;
+        Tick evidenceReady = 0;
+        unsigned evidenceAttempts = 0;
     };
 
     class DmaPort : public RequestPort
@@ -149,18 +126,12 @@ class TileNpu : public ClockedObject, public SocDmaClient
         statistics::Scalar writeGrantToAcceptTicks;
         statistics::Scalar writeAcceptToResponseTicks;
         statistics::Scalar longestNoProgress;
-        statistics::Scalar outputRowsReady;
-        statistics::Scalar earlyWriteSelections;
-        statistics::Scalar earlyWriteLeadTicks;
     };
 
     void wake(Tick when);
     void step();
     void startCompute();
     void finishCompute();
-    void finishRow();
-    void materializeRow(unsigned slot, unsigned row);
-    Tick rowDelay(unsigned row) const;
     void updateComputeState();
     std::optional<Candidate> nextTransfer() const;
     bool sendNext();
@@ -170,42 +141,48 @@ class TileNpu : public ClockedObject, public SocDmaClient
     void finish();
     void event(const char *name, uint64_t tile) const;
     void writeEvent(const char *label, unsigned slot, unsigned line) const;
-    void readEvent(const char *label, Kind kind, unsigned slot, unsigned line) const;
     bool detailEnabled() const;
+    void requestEvidence(const char *label, const Transfer &transfer, Addr addr) const;
+    void releaseEvidence(unsigned slot) const;
+    Tick requestReady(Kind kind, unsigned slot) const;
     Addr address(Kind kind, unsigned index) const;
+    Addr dmaAddress(Addr offset) const;
+    void inspectRing(unsigned slot, const Buffer<Output> &output);
 
     DmaPort port;
     const RequestorID requestor;
     Stats stats;
     EventFunctionWrapper stepEvent;
     EventFunctionWrapper computeEvent;
-    EventFunctionWrapper rowEvent;
     Buffer<Input> weight;
     std::array<Buffer<Input>, 2> inputs;
-    std::array<OutputBuffer, 2> outputs;
+    std::array<Buffer<Output>, 2> outputs;
     std::optional<Tick> oddRelease;
     std::optional<unsigned> computing;
     uint64_t nextCompute = 0;
     uint64_t nextFetch = 0;
     uint64_t completed = 0;
-    Addr base = 0;
+    Addr base = 0, trialBase = 0;
+    bool initialized = false;
+    std::vector<Addr> dmaPages;
+    std::array<bool, 64> verifiedRing{};
+    unsigned ringChecks = 0;
     PacketPtr blocked = nullptr;
     std::optional<Tick> lastAttempt;
     unsigned inFlight = 0;
     bool active = false;
     bool managed = false;
-    bool nextRowMode = false;
-    bool auditOutput = false;
-    bool auditRoi = false;
-    std::array<OutputAudit, 2> outputAudit{};
-    std::vector<const Transfer *> auditOutstanding;
-    std::optional<uint64_t> firstRoiTile;
-    Tick firstRoiStart = 0;
     Tick stateSince = 0;
     std::optional<Tick> lastProgress;
     Tick longestGap = 0;
+    Tick probeLastAccept = 0, probeLastResponse = 0;
     ComputeState computeState = ComputeState::Inactive;
     std::optional<Tick> traceUntil;
+    // SOC51-52 observational request evidence: lifetime, not statistics-reset state.
+    std::array<uint64_t, 7> evidenceCounts{};
+    mutable uint64_t evidenceSequence = 0;
+    Tick evidenceStart = 0, evidenceFetchTurn = 0;
+    std::array<Tick, 2> evidenceInputFree{};
 };
 
 } // namespace gem5

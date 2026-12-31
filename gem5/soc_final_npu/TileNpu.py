@@ -12,8 +12,9 @@ class TileNpu(ClockedObject):
                    PyBindMethod("physicalBase"), PyBindMethod("sampleWait"),
                    PyBindMethod("beginProgressWindow"),
                    PyBindMethod("setTraceWindow"), PyBindMethod("dumpDmaState"),
-                   PyBindMethod("dumpPipelineState"), PyBindMethod("enableOutputAudit"),
-                   PyBindMethod("beginOutputWindow"), PyBindMethod("dumpOutputAudit")]
+                   PyBindMethod("probeDmaSnapshot"), PyBindMethod("trialPoolBase"),
+                   PyBindMethod("setPageLayout"), PyBindMethod("mappedPages"),
+                   PyBindMethod("verifiedRingSlots"), PyBindMethod("requestStateSnapshot")]
 
     dma = RequestPort("64-byte non-cacheable timing requests")
     system = Param.System(Parent.any, "Shared system")
@@ -22,19 +23,22 @@ class TileNpu(ClockedObject):
     max_in_flight = Param.Unsigned(8, "Outstanding timing transactions")
     output_ring_tiles = Param.Unsigned(2, "Number of output tile addresses in the DMA ring")
     reserved_pages = Param.Unsigned(1, "Contiguous private physical pages reserved at init")
+    trial_pool_pages = Param.Unsigned(0, "Private physical pages for the mapping experiment")
+    trial_npu_pages = Param.Unsigned(0, "Initial trial pool pages eligible for NPU mapping")
+    verify_ring_file = Param.String("", "Dump first acknowledged output for each slot (short functional run)")
     pair_limit = Param.Unsigned(1, "Number of tile pairs, zero for continuous operation")
     input_file = Param.String("", "Raw INT8 matrices W, X0, X1")
     output_file = Param.String("", "Optional dump of Y0, Y1 after write responses")
+    # SOC51-52 observational request evidence; zero preserves silent old defaults.
+    request_trace_tiles = Param.Unsigned(0, "Trace W and requests of the first N tiles, without timing changes")
     trace = Param.Bool(False, "Print timing events for the two-tile check")
-    row_output = Param.Bool(False, "Expose output rows during the supported 256 or 47 cycle schedule")
-    phase4c_trace = Param.Bool(False, "Trace actual row, read, and port events in short tests")
 
 
 class StreamDma(ClockedObject):
     type = "StreamDma"
     cxx_header = "soc_final_npu/stream_dma.hh"
     cxx_class = "gem5::StreamDma"
-    cxx_exports = [PyBindMethod("start"), PyBindMethod("snapshot"), PyBindMethod("dumpOutputAudit")]
+    cxx_exports = [PyBindMethod("start"), PyBindMethod("snapshot")]
 
     dma = RequestPort("Streaming timing DMA")
     system = Param.System(Parent.any, "Shared system")
@@ -60,9 +64,8 @@ class NpuDmaBudget(ClockedObject):
     type = "NpuDmaBudget"
     cxx_header = "soc_final_npu/dma_budget.hh"
     cxx_class = "gem5::NpuDmaBudget"
-    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles"), PyBindMethod("beginRoi"),
-                   PyBindMethod("dumpRoiAudit"), PyBindMethod("setProbeGate"),
-                   PyBindMethod("probeGateSnapshot")]
+    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles"),
+                   PyBindMethod("setProbeGate"), PyBindMethod("probeGateSnapshot")]
 
     clients = VectorParam.TileNpu([], "NPUs eligible for an issue slot")
     streams = VectorParam.StreamDma([], "Real-time streams eligible for issue")
@@ -76,5 +79,3 @@ class NpuDmaBudget(ClockedObject):
     service = Param.Latency("80ns", "Estimated downstream service delay in dynamic ranking")
     media_guard_tail = Param.Latency("0ns", "Response margin for the cumulative media guard, zero disables it")
     trace = Param.Bool(False, "Print each grant for the two-tile check")
-    unified_rt_warmup = Param.Bool(False, "Use static RT until beginRoi, keeping the queued issue event")
-    trace_warmup = Param.Bool(False, "Record the issue sequence and first ROI slot and grant")

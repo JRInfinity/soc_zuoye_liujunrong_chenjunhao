@@ -38,21 +38,48 @@ class TestArchive(unittest.TestCase):
 
     def test_original_controller_cases(self):
         """Run the original branch and time boundary tests without starting gem5."""
-        from tempfile import TemporaryDirectory
-        import shutil
         import subprocess
         import sys
 
-        with TemporaryDirectory() as tmp:
-            for src, dst in (
-                (EXPERIMENTS / "5.7E/unitE.py", "unitE.py"),
-                (EXPERIMENTS / "5.7E/activity_control_e.py", "activity_control_e.py"),
-                (EXPERIMENTS / "5.7E/activity_driver_e.py", "activity_driver_e.py"),
-                (EXPERIMENTS / "4.3A/probe_driver.py", "probe_reference.py"),
-                (ROOT / "model/bank_control.py", "bank_control.py"),
-            ):
-                shutil.copyfile(src, Path(tmp) / dst)
-            run = subprocess.run([sys.executable, "-B", "unitE.py"], cwd=tmp,
-                                 text=True, capture_output=True, timeout=20)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertIn("PASS distinct cores", run.stdout)
+        final = ROOT / "simulation/project/5.7F"
+        run = subprocess.run([sys.executable, "-B", "unitE.py"], cwd=final,
+                             text=True, capture_output=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("PASS distinct cores", run.stdout)
+
+    def test_final_configuration(self):
+        final = ROOT / "simulation/project/5.7F"
+        source = (final / "system_activity_e_f.py").read_text(encoding="utf-8")
+        self.assertIn("from activity_driver_f import ActivityDriver", source)
+        for module, names in (("bank_control", ("vector", "delta", "score", "transition")),
+                              ("activity_control_e", ("Observer", "choose")),
+                              ("slots", ("mask_at", "cut_times"))):
+            filename = "activity_driver_f" if module == "slots" else module
+            original = definitions(final / (filename + ".py"))
+            local = definitions(ROOT / "model" / (module + ".py"))
+            for name in names:
+                self.assertEqual(original[name], local[name], name)
+
+    def test_hardware_mirror(self):
+        board = ROOT / "simulation/hardware/soc_final_npu"
+        devices = ROOT / "gem5/soc_final_npu"
+        expected = {p.name: p.read_bytes() for p in board.iterdir() if p.is_file()}
+        self.assertEqual(len(expected), 9)
+        self.assertEqual(expected, {p.name: p.read_bytes() for p in devices.iterdir() if p.is_file()})
+
+    def test_firmware_sources(self):
+        # Execute only the generator definitions. No assembler or gem5 invocation.
+        import runpy
+
+        folder = ROOT / "simulation/project/5.7F/firmwareF"
+        script = runpy.run_path(str(folder / "build.py"), run_name="generator")
+        source = script["SOURCE"].read_text(encoding="utf-8")
+        head = source[:source.index("    li s9, 37")]
+        tail = source[source.index("    .section .bss"):]
+        variants = {"K" + str(n): ("k", script["chase"](n)) for n in (20, 44, 56)}
+        variants.update({"L36": ("l", script["chase"](36)), "V5": ("k", script["stream"]())})
+        for period, first in ((275, 135), (725, 315)):
+            variants["T" + str(period)] = ("l", script["dynamic"](period, first))
+        for name, (seed, body) in variants.items():
+            expected = head.replace("0x69da093c113d3b61", hex(script["SEEDS"][seed])) + body + tail
+            self.assertEqual(expected, (folder / (name + ".S")).read_text(encoding="utf-8"), name)

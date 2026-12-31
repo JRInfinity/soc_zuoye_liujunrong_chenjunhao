@@ -332,24 +332,4 @@ StreamDma::snapshot() const
             discarded, bufferedBytes, lines.size(), readyLines, inflightBytes,
             blocked ? blocked->getSize() : 0, newCount, rejectionCount, retriesCount, epoch};
 }
-
-void
-StreamDma::dumpOutputAudit() const
-{
-    std::cout << "E_MEDIA " << name() << " tick=" << curTick() << " base=" << base
-              << " active=" << active << " epoch=" << epoch << " next_index=" << nextPrefetch
-              << " raster_due=" << (rasterEvent.scheduled() ? rasterEvent.when() : 0)
-              << " in_flight=" << inflight << " retained_addr=" << (blocked ? blocked->getAddr() : 0)
-              << " grant_spacing=" << grantSpacing << " response_tail=" << responseTail << " snapshot=";
-    const auto state = snapshot();
-    for (unsigned i = 0; i < state.size(); ++i)
-        std::cout << (i ? "|" : "") << state[i];
-    std::cout << '\n';
-    for (const auto &line : lines) {
-        std::cout << "E_MEDIA_LINE " << name() << " tick=" << curTick() << " line=" << line.index
-                  << " ready=" << line.ready << " issued=" << line.issued << " received=" << line.received
-                  << " expired=" << line.expired << " eligible=" << line.eligibleSlots
-                  << " last_grant=" << line.lastGrant.value_or(0) << '\n';
-    }
-}
 }

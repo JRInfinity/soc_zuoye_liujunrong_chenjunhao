@@ -1,0 +1,368 @@
+diff --git a/src/mem/MemCtrl.py b/src/mem/MemCtrl.py
+index 215ae271eb35510a23bcebe1fc0ab6de0732618b..df383a86aa798c2934838b63d63ddac6cc55e47a 100644
+--- a/src/mem/MemCtrl.py
++++ b/src/mem/MemCtrl.py
+@@ -39,6 +39,7 @@
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ from m5.citations import add_citation
++from m5.SimObject import PyBindMethod
+ from m5.objects.QoSMemCtrl import *
+ from m5.params import *
+ from m5.proxy import *
+@@ -58,6 +59,9 @@ class MemCtrl(QoSMemCtrl):
+     type = "MemCtrl"
+     cxx_header = "mem/mem_ctrl.hh"
+     cxx_class = "gem5::memory::MemCtrl"
++    cxx_exports = [PyBindMethod("enableProbeAudit"), PyBindMethod("probeRequestors"),
++                   PyBindMethod("probeMemorySnapshot"), PyBindMethod("probeBankSnapshot"),
++                   PyBindMethod("probeEvictions")]
+ 
+     # single-ported on the system interface side, instantiate with a
+     # bus in front of the controller for multiple ports
+diff --git a/src/mem/cache/Cache.py b/src/mem/cache/Cache.py
+index fdc1d8fc0f24d78e636b359ccd8be4aa1fe4e6ec..86d56fcf9badfff2c45c85a33f10ef9a85235bde 100644
+--- a/src/mem/cache/Cache.py
++++ b/src/mem/cache/Cache.py
+@@ -43,7 +43,7 @@ from m5.objects.ReplacementPolicies import *
+ from m5.objects.Tags import *
+ from m5.params import *
+ from m5.proxy import *
+-from m5.SimObject import SimObject
++from m5.SimObject import PyBindMethod, SimObject
+ 
+ 
+ # Enum for cache clusivity, currently mostly inclusive or mostly
+@@ -174,6 +174,7 @@ class Cache(BaseCache):
+     type = "Cache"
+     cxx_header = "mem/cache/cache.hh"
+     cxx_class = "gem5::Cache"
++    cxx_exports = [PyBindMethod("enableReadTargetProbe"), PyBindMethod("readTargetSnapshot")]
+ 
+ 
+ class NoncoherentCache(BaseCache):
+diff --git a/src/mem/cache/cache.cc b/src/mem/cache/cache.cc
+index bcf38daf093637b581e011d5546db1aa6f22ce26..65d45379567e064b92a93b67fef67b2d0cbfa205 100644
+--- a/src/mem/cache/cache.cc
++++ b/src/mem/cache/cache.cc
+@@ -696,6 +696,27 @@ Cache::recvAtomic(PacketPtr pkt)
+ /////////////////////////////////////////////////////
+ 
+ 
++void
++Cache::enableReadTargetProbe(std::string requestor, Tick epoch, Tick window)
++{
++    targetProbeId = system->lookupRequestorId(requestor);
++    fatal_if(targetProbeId >= system->maxRequestors() || !window,
++             "Invalid L1D target probe requestor or window");
++    targetProbeEpoch = epoch;
++    targetProbeWindow = window;
++}
++
++std::vector<uint64_t>
++Cache::readTargetSnapshot()
++{
++    fatal_if(!targetProbeWindow, "Read target probe is not enabled");
++    auto &native = *stats.cmd[MemCmd::ReadReq];
++    return {targetProbeCount, targetProbeLatency,
++            targetProbeCrossCount, targetProbeCrossLatency,
++            uint64_t(native.misses[targetProbeId].value()),
++            uint64_t(native.missLatency[targetProbeId].value())};
++}
++
+ void
+ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
+ {
+@@ -819,6 +840,21 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
+                     .missLatency[tgt_pkt->req->requestorId()] +=
+                     completion_time - target.recvTime;
+ 
++                if (targetProbeWindow && tgt_pkt->cmd == MemCmd::ReadReq &&
++                    tgt_pkt->req->requestorId() == targetProbeId &&
++                    curTick() > targetProbeEpoch) {
++                    const Tick delay = completion_time - target.recvTime;
++                    const Tick left = targetProbeEpoch +
++                        ((curTick() - targetProbeEpoch - 1) / targetProbeWindow)
++                        * targetProbeWindow;
++                    ++targetProbeCount;
++                    targetProbeLatency += delay;
++                    if (target.recvTime < left) {
++                        ++targetProbeCrossCount;
++                        targetProbeCrossLatency += delay;
++                    }
++                }
++
+                 if (tgt_pkt->cmd == MemCmd::LockedRMWReadReq) {
+                     // We're going to leave a target in the MSHR until the
+                     // write half of the RMW occurs (see comments above in
+diff --git a/src/mem/cache/cache.hh b/src/mem/cache/cache.hh
+index dfc583b9d69ce67e7c53ecbe73af747ae1b781fe..a022640501dc2f98d8649368014ecb9cd35d4133 100644
+--- a/src/mem/cache/cache.hh
++++ b/src/mem/cache/cache.hh
+@@ -66,6 +66,15 @@ class MSHR;
+  */
+ class Cache : public BaseCache
+ {
++  public:
++    void enableReadTargetProbe(std::string requestor, Tick epoch, Tick window);
++    std::vector<uint64_t> readTargetSnapshot();
++  private:
++    RequestorID targetProbeId = Request::invldRequestorId;
++    Tick targetProbeEpoch = 0, targetProbeWindow = 0;
++    uint64_t targetProbeCount = 0, targetProbeLatency = 0;
++    uint64_t targetProbeCrossCount = 0, targetProbeCrossLatency = 0;
++
+   protected:
+     /**
+      * This cache should allocate a block on a line-sized write miss.
+diff --git a/src/mem/dram_interface.cc b/src/mem/dram_interface.cc
+index fca3282f274db5881d533ccc2c2f450bca7d1ab7..f6edaf877a7e1077a843e247cde1ab830a992607 100644
+--- a/src/mem/dram_interface.cc
++++ b/src/mem/dram_interface.cc
+@@ -368,6 +368,8 @@ DRAMInterface::doBurstAccess(MemPacket* mem_pkt, Tick next_burst_at,
+ 
+     // for the state we need to track if it is a row hit or not
+     bool row_hit = true;
++    const unsigned probe_row_state = bank_ref.openRow == mem_pkt->row ? 0 :
++                                    (bank_ref.openRow == Bank::NO_ROW ? 1 : 2);
+ 
+     // Determine the access latency and update the bank state
+     if (bank_ref.openRow == mem_pkt->row) {
+@@ -429,6 +431,7 @@ DRAMInterface::doBurstAccess(MemPacket* mem_pkt, Tick next_burst_at,
+     } else {
+         mem_pkt->readyTime = cmd_at + tWL + tBURST;
+     }
++    ctrl->recordProbeBurst(*mem_pkt, probe_row_state, cmd_at, burstSize);
+ 
+     rank_ref.lastBurstTick = cmd_at;
+ 
+diff --git a/src/mem/mem_ctrl.cc b/src/mem/mem_ctrl.cc
+index 97c7741abdb987ba79fc0ad8152e875fb9698c0a..e83605d75cef0862285616b28b25e08cd44a9ccb 100644
+--- a/src/mem/mem_ctrl.cc
++++ b/src/mem/mem_ctrl.cc
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include "mem/mem_ctrl.hh"
++#include <fstream>
+ 
+ #include "base/trace.hh"
+ #include "debug/DRAM.hh"
+@@ -214,6 +215,8 @@ MemCtrl::addToReadQueue(PacketPtr pkt,
+         stats.readPktSize[ceilLog2(size)]++;
+         stats.readBursts++;
+         stats.requestorReadAccesses[pkt->requestorId()]++;
++        if (!probeBySource.empty())
++            ++probeBySource.at(pkt->requestorId())[0].ingress;
+ 
+         // First check write buffer to see if the data is already at
+         // the controller
+@@ -231,6 +234,8 @@ MemCtrl::addToReadQueue(PacketPtr pkt,
+ 
+                         foundInWrQ = true;
+                         stats.servicedByWrQ++;
++                        if (!probeBySource.empty())
++                            ++probeBySource.at(pkt->requestorId())[0].forwardedOrMerged;
+                         pktsServicedByWrQ++;
+                         DPRINTF(MemCtrl,
+                                 "Read to addr %#x with size %d serviced by "
+@@ -320,6 +325,8 @@ MemCtrl::addToWriteQueue(PacketPtr pkt, unsigned int pkt_count,
+         stats.writePktSize[ceilLog2(size)]++;
+         stats.writeBursts++;
+         stats.requestorWriteAccesses[pkt->requestorId()]++;
++        if (!probeBySource.empty())
++            ++probeBySource.at(pkt->requestorId())[1].ingress;
+ 
+         // see if we can merge with an existing item in the write
+         // queue and keep track of whether we have merged or not
+@@ -364,6 +371,8 @@ MemCtrl::addToWriteQueue(PacketPtr pkt, unsigned int pkt_count,
+             // keep track of the fact that this burst effectively
+             // disappeared as it was merged with an existing one
+             stats.mergedWrBursts++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[1].forwardedOrMerged;
+         }
+ 
+         // Starting address of next memory pkt (aligned to burst_size boundary)
+@@ -446,6 +455,8 @@ MemCtrl::recvTimingReq(PacketPtr pkt)
+             // remember that we have to retry this port
+             retryWrReq = true;
+             stats.numWrRetry++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[1].rejected;
+             return false;
+         } else {
+             addToWriteQueue(pkt, pkt_count, dram);
+@@ -466,6 +477,8 @@ MemCtrl::recvTimingReq(PacketPtr pkt)
+             // remember that we have to retry this port
+             retryRdReq = true;
+             stats.numRdRetry++;
++            if (!probeBySource.empty())
++                ++probeBySource.at(pkt->requestorId())[0].rejected;
+             return false;
+         } else {
+             if (!addToReadQueue(pkt, pkt_count, dram)) {
+@@ -792,6 +805,117 @@ MemCtrl::inWriteBusState(bool next_state, const MemInterface* mem_intr) const
+     }
+ }
+ 
++void
++MemCtrl::enableProbeAudit()
++{
++    fatal_if(!probeBySource.empty(), "MemCtrl audit already enabled");
++    probeBySource.resize(system()->maxRequestors());
++}
++
++std::vector<std::string>
++MemCtrl::probeRequestors() const
++{
++    std::vector<std::string> names;
++    for (size_t id = 0; id < probeBySource.size(); ++id)
++        names.push_back(system()->getRequestorName(id));
++    return names;
++}
++
++void
++MemCtrl::recordProbeBurst(const MemPacket &packet, unsigned row_state,
++                          Tick column_at, unsigned burst_bytes)
++{
++    if (probeBySource.empty())
++        return;
++    const unsigned direction = packet.isRead() ? 0 : 1;
++    const auto id = packet.requestorId();
++    auto &source = probeBySource.at(id)[direction];
++    ++source.selected;
++    // SOC55, observation only. Run cwd is a fresh attempt. Probe schema
++    // independently asserts requestor 6 is cpu0.data. No event is inserted.
++    if (id == 6 && direction == 0) {
++        static std::ofstream stream("cpu0_service.bin",
++            std::ios::binary | std::ios::out);
++        const uint64_t record[8] = {curTick(), packet.entryTime, column_at,
++            packet.readyTime, packet.addr, packet.rank, packet.bank, packet.row};
++        stream.write(reinterpret_cast<const char *>(record), sizeof(record));
++        panic_if(!stream, "SOC55 error writing CPU0 service trace");
++    }
++
++    source.usefulBytes += packet.size;
++    source.burstBytes += burst_bytes;
++    source.latestColumn = std::max(source.latestColumn, column_at);
++    source.latestDataEnd = std::max(source.latestDataEnd, packet.readyTime);
++    const unsigned rank = packet.rank;
++    const unsigned bank = packet.bank;
++    const auto pair = std::make_pair(rank, bank);
++    auto &counters = probeBanks[{id, direction, rank, bank}];
++    ++counters[0];                  // Scheduled burst
++    ++counters.at(1 + row_state);  // Hit / no open row / different row
++    counters[4] += curTick() - packet.entryTime;
++    counters[5] += column_at - packet.entryTime;
++    counters[6] += packet.readyTime - packet.entryTime;
++    counters[7] += totalReadQueueSize;
++    counters[8] += totalWriteQueueSize;
++    counters[9] += packet.size;
++    if (row_state != 0) {
++        const auto before = probeOpeners.find(pair);
++        if (row_state == 2) {
++            const RequestorID opener = before != probeOpeners.end()
++                ? before->second : Request::invldRequestorId;
++            ++probeReplacements[{opener, id, rank, bank}];
++        }
++        probeOpeners[pair] = id;
++    }
++}
++
++std::vector<uint64_t>
++MemCtrl::probeMemorySnapshot() const
++{
++    std::vector<std::array<uint64_t, 2>> pending(probeBySource.size());
++    for (const auto &q : readQueue)
++        for (const auto *packet : q)
++            ++pending.at(packet->requestorId())[0];
++    for (const auto &q : writeQueue)
++        for (const auto *packet : q)
++            ++pending.at(packet->requestorId())[1];
++    std::vector<uint64_t> result = {curTick(), totalReadQueueSize,
++                                    totalWriteQueueSize, respQueue.size()};
++    for (size_t i = 0; i < probeBySource.size(); ++i) {
++        for (unsigned direction = 0; direction < 2; ++direction) {
++            const auto &s = probeBySource[i][direction];
++            result.insert(result.end(), {pending[i][direction],
++                s.latestColumn, s.latestDataEnd, s.ingress, s.forwardedOrMerged,
++                s.rejected, s.selected, s.usefulBytes, s.burstBytes});
++        }
++    }
++    return result;
++}
++
++std::vector<std::vector<uint64_t>>
++MemCtrl::probeBankSnapshot() const
++{
++    std::vector<std::vector<uint64_t>> rows;
++    for (const auto &[key, c] : probeBanks) {
++        const auto &[id, direction, rank, bank] = key;
++        auto &row = rows.emplace_back(std::initializer_list<uint64_t>{
++            id, direction, rank, bank});
++        row.insert(row.end(), c.begin(), c.end());
++    }
++    return rows;
++}
++
++std::vector<std::vector<uint64_t>>
++MemCtrl::probeEvictions() const
++{
++    std::vector<std::vector<uint64_t>> rows;
++    for (const auto &[key, count] : probeReplacements) {
++        const auto &[opener, issuer, rank, bank] = key;
++        rows.push_back({opener, issuer, rank, bank, count});
++    }
++    return rows;
++}
++
+ Tick
+ MemCtrl::doBurstAccess(MemPacket* mem_pkt, MemInterface* mem_intr)
+ {
+diff --git a/src/mem/mem_ctrl.hh b/src/mem/mem_ctrl.hh
+index 917798ffa7dfe83390184fbb81099883ca6c534b..7607ec9e5fd25bc4eedddf9d1a1212c4590e237e 100644
+--- a/src/mem/mem_ctrl.hh
++++ b/src/mem/mem_ctrl.hh
+@@ -56,6 +56,9 @@
+ #include "base/statistics.hh"
+ #include "enums/MemSched.hh"
+ #include "mem/qos/mem_ctrl.hh"
++#include <array>
++#include <map>
++#include <tuple>
+ #include "mem/qport.hh"
+ #include "params/MemCtrl.hh"
+ #include "sim/eventq.hh"
+@@ -245,6 +248,31 @@ typedef std::deque<MemPacket*> MemPacketQueue;
+  */
+ class MemCtrl : public qos::MemCtrl
+ {
++  public:
++    void enableProbeAudit();
++    std::vector<std::string> probeRequestors() const;
++    std::vector<uint64_t> probeMemorySnapshot() const;
++    std::vector<std::vector<uint64_t>> probeBankSnapshot() const;
++    std::vector<std::vector<uint64_t>> probeEvictions() const;
++    void recordProbeBurst(const MemPacket &packet, unsigned row_state,
++                          Tick column_at, unsigned burst_bytes);
++
++  private:
++    struct ProbeDirection {
++        uint64_t ingress = 0, forwardedOrMerged = 0, rejected = 0;
++        uint64_t selected = 0, usefulBytes = 0, burstBytes = 0;
++        Tick latestColumn = 0, latestDataEnd = 0;
++    };
++    // Direction 0 is read, direction 1 is write. Rows are actual open-row
++    // states seen by the DRAM interface just before it decides PRE/ACT.
++    using ProbeBankKey = std::tuple<RequestorID, unsigned, unsigned, unsigned>;
++    using ProbeEvictionKey = std::tuple<RequestorID, RequestorID,
++                                        unsigned, unsigned>;
++    std::vector<std::array<ProbeDirection, 2>> probeBySource;
++    std::map<ProbeBankKey, std::array<uint64_t, 10>> probeBanks;
++    std::map<std::pair<unsigned, unsigned>, RequestorID> probeOpeners;
++    std::map<ProbeEvictionKey, uint64_t> probeReplacements;
++
+   protected:
+ 
+     // For now, make use of a queued response port to avoid dealing with
