@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>单次干预对照 · 共享 DRAM</title>
+<style>
+:root{color-scheme:light;--ink:#172f3e;--muted:#4a6171;--paper:#fff;--back:#f4f7f8;--line:#d9e2e5;--accent:#096f60;--link:#175e92;--bad:#af302e;--hint:#e5f3ee;--mark:#8a4b0a}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--ink:#eaf1f4;--muted:#acc3cf;--paper:#172632;--back:#101a23;--line:#354b58;--accent:#7bddcb;--link:#8ecbff;--bad:#ff9893;--hint:#183d3b;--mark:#ffbf70}}
+*{box-sizing:border-box}body{margin:0;background:var(--back);color:var(--ink);font:15px/1.7 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1210px;margin:auto;padding:28px 32px 50px}header,.line,.controls,nav{display:flex;gap:12px 24px;flex-wrap:wrap;align-items:center}header,.line{justify-content:space-between}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,3.4vw,34px);line-height:1.5}h2{font-size:20px;line-height:1.42}.tag{color:var(--accent);font-size:13px;letter-spacing:1.1px;font-weight:650}a{color:var(--link);text-underline-offset:4px}.minor{color:var(--muted);font-size:14px}
+.controls{margin-top:17px}label{display:flex;align-items:center;gap:10px;min-width:0}select,button{color:inherit;background:var(--paper);border:1px solid var(--line);font:inherit;border-radius:7px;padding:6px 9px;max-width:100%;min-width:0}button{cursor:pointer;color:var(--link)}:focus-visible{outline:3px solid var(--link);outline-offset:3px}
+section{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin-top:16px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}th,td{padding:8px 12px;text-align:right;border-top:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}thead th{color:var(--muted);background:var(--back);font-weight:550;border-top:0}tbody th{font-weight:600}
+th:first-child{position:sticky;left:0;background:var(--paper);z-index:1}thead th:first-child{background:var(--back)}.scroll{overflow:auto;margin:14px 0 8px}
+tr.picked td,tr.picked th{background:var(--hint)}.gain{color:var(--accent)}.loss{color:var(--bad)}
+.call{font-size:17px;margin:8px 0;font-weight:600;line-height:1.7}.labels{margin:13px 0 4px;color:var(--muted);font-size:14px}
+.order{display:flex;align-items:stretch;gap:5px;text-align:center;font-size:14px;margin:12px 0 10px}.order span{flex:1 1 0;min-width:0;background:var(--back);padding:9px 4px;border-radius:5px}.order b{display:block;font-size:15px}.order span:last-child{background:var(--hint);color:var(--accent)}.order span:nth-child(2){color:var(--mark)}
+#source{margin-top:15px}footer{margin-top:20px}.numeric{font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+@media(max-width:680px){main{padding:16px 12px 38px}section{padding:14px 12px}th,td{padding:7px 9px}h2{font-size:18px}.call{font-size:15px}.order{flex-direction:column;text-align:left}.order span{padding:5px 10px}.order b{display:inline;margin-right:8px}.controls{gap:10px 16px}.controls label{font-size:14px;max-width:100%}.minor{font-size:13px}}
+</style>
+</head><body><main>
+<header><div><p class="tag">现代 SoC 芯片架构设计　 /　 单次干预</p><h1>NPU 暂停与逐核指令提交量</h1></div>
+<nav><a href="实验结果查询.html">40 ms 闭环查询</a><a href="实验报告.html#guide">数据说明</a></nav></header>
+<div class="controls">
+<label>输入<select id="load"></select></label>
+<label>暂停起点<select id="onset"></select></label>
+<label id="widthLabel">有效窗<select id="width"></select></label>
+<label id="lending">另一台 NPU<select id="borrow"><option value="b">不可补位</option><option value="r">允许补位</option></select></label>
+</div>
+<p class="labels" id="context"></p>
+<section><div class="line"><h2>四颗核在相同有效窗内的提交数</h2><a id="raw" href="#">原始指令表</a></div>
+<div class="order" id="windows"></div>
+<p class="minor">时间均相对 10 ms 计量起点。每种干预从同一配置重新开始，全程只暂停一次，共 110 μs。有效窗取过渡结束后的前一部分。暂停只阻止指定 NPU 新发请求，视频、在途和重试继续。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="四核提交对照"><table id="matrix"></table></div>
+<p class="minor" id="basis"></p>
+<p class="loss" id="pending" role="status"></p>
+</section>
+<section><div class="line"><h2>同一颗核的进度变化</h2><label>查看<select id="core"><option value="0">CPU 0</option><option value="1">CPU 1</option><option value="2">CPU 2</option><option value="3">CPU 3</option></select></label></div>
+<p class="call" id="finding" aria-live="polite"></p>
+<div class="scroll" tabindex="0" role="region" aria-label="逐种干预的进度差"><table id="contrasts"></table></div>
+<p class="minor" id="meaning"></p><p class="minor" id="join"></p>
+<p id="swapInfo" class="call" hidden></p>
+</section>
+<section id="delivery" hidden><div class="line"><h2>两台 NPU 与视频实际获准的新发请求</h2><a id="dose" href="#">授权原表</a></div>
+<div class="scroll" tabindex="0" role="region" aria-label="暂停有效期的请求"><table id="traffic"></table></div>
+<p class="minor">按 100 μs 有效窗计。补位已包含在实际授权中，不重复相加。授权只表示通过共享 DMA 仲裁。进入 DRAM 控制器的实际服务可能稍后才发生。</p></section>
+<section id="bankPanel" hidden>
+<div class="line"><h2 id="readHead"></h2><a id="readFile" href="#">服务原表</a></div>
+<div class="scroll" tabindex="0" role="region" aria-label="数据读的服务与等待"><table id="readings"></table></div>
+<p class="minor">只统计该核数据读已获安排的 DRAM 突发。等待调度从入队算到选中，等待命令从入队算到计划的列命令。二者有重叠。没有该核读记录时，比率与平均时间留空。共享写回单独记账。</p>
+</section>
+<p class="minor" id="source"></p>
+<footer class="minor">每行是实际运行中观察到的指令数。四核共享一次运行内的资源，窗口之间存在嵌套。这里的方向用于同窗比较，不能当作未来识别准确率。</footer>
+</main>
+<script id="pulseData" type="application/json">__OBSERVATIONS__</script>
+<script>
+"use strict"
+const ds=JSON.parse(document.getElementById('pulseData').textContent),get=id=>document.getElementById(id)
+function node(tag,text,cls=''){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
+function str(n){return n.toLocaleString('en-US')}
+function signed(n,f=0){return (n>0?'+':n<0?'−':'')+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:f,maximumFractionDigits:f})}
+function clr(n){return n>0?'gain':n<0?'loss':''}
+function options(id,arr,selection){const o=get(id);o.replaceChildren(...arr.map(([v,text])=>new Option(text,v)));if(arr.some(z=>z[0]===selection))o.value=selection}
+function tab(id,titles,rows,pick=-1){
+ const h=node('thead'),b=node('tbody'),tr=node('tr')
+ for(const title of titles){const th=node('th',title);th.scope='col';tr.append(th)}h.append(tr)
+ rows.forEach((arr,i)=>{const r=node('tr');if(pick===i)r.className='picked'
+ arr.forEach((val,j)=>{const cells=Array.isArray(val)?val:[val];const cell=node(j?'td':'th',...cells);if(!j)cell.scope='row';r.append(cell)});b.append(r)})
+ get(id).replaceChildren(h,b)
+}
+const desc=x=>x==='D'?'D · 原种子同步 75 Hz':x==='V'?'V · 异步 90 Hz':x+' · '+(x[0]==='S'?'核 0 均匀':'核 0 集中')+' · '+({D:'不同 Bank',C:'同 Bank 异行',R:'同 Bank 同行'})[x[1]]+' · NPU '+(x[2]==='n'?'0':'1')+' 用 P'
+const armName={u:'仅四核',a:'正常发出',b0:'仅停 NPU 0',b1:'仅停 NPU 1',b01:'两台都停',r0:'停 0，1 可补位',r1:'停 1，0 可补位'}
+function updateInput(){
+ const name=get('load').value,v=ds[name]
+ options('onset',Object.keys(v.entries).map(t=>[t,str(+t)+' μs']),get('onset').value||(name==='D'?'500':''))
+ if(v.stage==='44B'){
+ const bank=({D:'两个不同的存储体',C:'同一存储体的不同行',R:'同一存储体同一行的前后两半'})[name[1]]
+ const cpu=name[0]==='S'?'在一个秩的八个存储体均匀分布':'集中到地址组 P 所在的存储体'
+ get('context').textContent='CPU 0 的指针链'+cpu+'。NPU '+(name[2]==='n'?'0':'1')+' 使用 P，另一台使用 Q。两组地址的同编号页放在'+bank+'。实际访问时刻由各自的请求决定。'
+ }else get('context').textContent=name==='D'?'CPU 0、2 追逐依赖指针。CPU 1、3 同时在 5 ms 处从寄存器计算转为流式访存。视频为 75 Hz。':'CPU 1 从 50 μs、CPU 3 从 300 μs 开始切换，此后每 500 μs 换一次状态。CPU 0、2 使用种子 b。视频为 90 Hz。'
+ get('lending').hidden=v.stage!=='44A';updateOnset()
+}
+function updateOnset(){
+ const ws=ds[get('load').value].entries[get('onset').value]
+ options('width',Object.keys(ws).map(w=>[w,w+' μs']),get('width').value||'100')
+ get('widthLabel').hidden=Object.keys(ws).length===1;draw()
+}
+function draw(){
+ const name=get('load').value,entry=ds[name],t=+get('onset').value,w=+get('width').value,ci=+get('core').value
+ const dat=entry.entries[t][w],cs=dat.counts,z=cs[ci],prefix=entry.stage==='44A'?get('borrow').value:'b'
+ const detail=entry.stage!=='43B',pre='pre'in z,mode0=prefix+'0',mode1=prefix+'1'
+ const arms=detail?[mode0,mode1,'b01']:['b01']
+ const win=get('windows');win.replaceChildren()
+ for(const [s,range] of [[pre?'前窗':'干预起点',pre?str(t-w)+'–'+str(t)+' μs':str(t)+' μs'],['等待在途请求',str(t)+'–'+str(t+10)+' μs'],['有效测量',str(t+10)+'–'+str(t+10+w)+' μs']]){
+ const el=node('span');el.append(node('b',s),range);win.append(el)}
+ get('raw').href='data/'+entry.stage+'/'+(entry.stage==='43B'?'observations':'paired')+'.csv'
+ const cols=['u','a',...arms]
+ const rows=cs.map((v,i)=>{
+ const list=['CPU '+i,...cols.map(k=>str(v[k]))]
+ if(detail){
+ const x=100*(v[mode0]-v[mode1])/v.u
+ list.push(signed(x,2)+' pp')
+ }
+ return list})
+ tab('matrix',['处理器',...cols.map(k=>armName[k]),...(detail?['挡 0 减挡 1']:[])],rows,ci)
+ get('basis').textContent='仅四核表示四颗 CPU 一起运行，关闭两台 NPU 和两路视频。正常发出表示所有设备都开。'+(detail?'末列用两个单停的提交数之差除以仅四核时该核的提交数，pp 是百分点。':'')
+ const gains=arms.map(key=>{
+ const delta=z[key]-z.a,pp=100*delta/z.u
+ return [armName[key],str(z[key]),[signed(delta),clr(delta)],[signed(pp,2)+' pp',clr(pp)],...(pre?[z[key]?signed(100*(1-z.pre/z[key]),2)+'%':'缺数',z[key]?signed(100*(1-z.a/z[key]),2)+'%':'缺数']:[])]})
+ tab('contrasts',['干预', '实际提交','比正常多提交','进度增量 G',...(pre?['前后估计 E','同窗比较 D']:[])],gains)
+ if(detail){
+ const difference=100*(z[mode0]-z[mode1])/z.u,direction=z['direction_'+prefix],best=Math.max(z[mode0],z[mode1])-z.a
+ const base=direction==='tie'?'两种单停难以区分。':'挡 NPU '+direction+' 时的提交数较高。'
+ get('finding').textContent='CPU '+ci+' 的两个单停相差 '+Math.abs(difference).toFixed(2)+' 个百分点。'+base+(best<=0?'两种单停都没有超过正常发出。':'')
+ const inv=z.b01+z.a-z[mode0]-z[mode1]
+ get('join').textContent='两台都停带来的进度增量减去两个单停增量之和为 '+signed(100*inv/z.u,2)+' 个百分点。两个单停差距在 ±1 个百分点内时归为难分。'
+ }else{
+ get('finding').textContent='CPU '+ci+' 在正常发出时提交 '+str(z.a)+' 条，两台都停时提交 '+str(z.b01)+' 条，相差 '+signed(z.b01-z.a)+' 条。'
+ get('join').textContent=''
+ }
+ get('meaning').textContent='G 的分子是干预减正常的指令数，分母是仅四核时该核的指令数。'+(pre?'本核前窗提交 '+str(z.pre)+' 条。E 用 1 减去前窗与干预窗提交之比。D 把前窗替换为相同时刻的正常发出对照，减小自身工作变化的影响。'+(arms.some(k=>z.pre>2*z[k])?'这颗核在前窗提交的指令超过干预窗的两倍，因此 E 可能低于 −100%。不能据此认定暂停使 CPU 大幅变慢。':''):'')
+ const traffic=Object.keys(dat.service).length>0
+ const dirty=arms.filter(x=>dat.residual[x])
+ get('pending').textContent=dirty.length?'过渡结束时，'+dirty.map(x=>armName[x]).join('、')+'的运行仍有旧请求。相关进度包含排空影响。':''
+ const exchange=entry.stage==='44B'
+ get('swapInfo').hidden=!exchange
+ if(exchange){
+ const pair=name.slice(0,2),x=ds[pair+'n'].entries[t][w].counts[ci],y=ds[pair+'s'].entries[t][w].counts[ci]
+ const pct=v=>signed(100*(v.b0-v.b1)/v.u,3)
+ const d1=x.direction_b,d2=y.direction_b
+ const label=d1==='tie'||d2==='tie'?'至少一边处于难分范围。':d1===d2?'两种放置中偏好相同的设备编号。':'交换后方向翻转，倾向挡使用 '+(d1==='0'?'P':'Q')+' 页的设备。'
+ get('swapInfo').textContent='同一时点 CPU '+ci+' 先后两种地址放置的单停差值为 '+pair+'n '+pct(x)+' pp，'+pair+'s '+pct(y)+' pp。'+label
+ }
+ get('bankPanel').hidden=!traffic
+ get('delivery').hidden=!traffic
+ if(traffic){
+ get('readFile').href='data/'+entry.stage+'/service.csv'
+ get('readHead').textContent='CPU '+ci+' 的 DRAM 数据读'
+ tab('readings',['发出方式','读突发','行命中','无开行','异行冲突','冲突 / 千笔','等待调度','等待命令'],['a',...arms].map(key=>{
+   const v=dat.reads[key][ci]
+   return v?[armName[key],...v.slice(0,4).map(str),(1000*v[3]/v[0]).toFixed(1),(v[4]/v[0]/1000).toFixed(2)+' ns',(v[5]/v[0]/1000).toFixed(2)+' ns']:[armName[key],'0','0','0','0','—','—','—']
+ }))
+ get('dose').href='data/'+entry.stage+'/dose.csv'
+ tab('traffic',['发出方式','NPU 0','NPU 1','视频合计','因暂停空过','自然空过','其中补位授权','总机会'],['a',...arms].map(key=>[armName[key],...dat.service[key].map(str)]))
+ }
+ get('source').textContent=detail&&w!==100?'选择 100 μs 有效窗可进一步核对每台设备的授权数和总发出机会。':''
+}
+options('load',Object.keys(ds).map(x=>[x,desc(x)]),'D')
+get('load').onchange=updateInput;get('onset').onchange=updateOnset
+for(const name of ['width','core','borrow'])get(name).onchange=draw
+updateInput()
+</script></body></html>

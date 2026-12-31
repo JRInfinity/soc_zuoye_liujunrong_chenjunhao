@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>共享 DRAM 实验查询</title>
+<style>
+:root{color-scheme:light;--ink:#182f3f;--mild:#4b6372;--line:#d4e0e5;--paper:#fff;--back:#f4f7f9;--focus:#046c65;--hint:#e2f3f0;--mark:#b53028;--pale:#eaf0f3;--blue:#186798;--alert:#9c500a;--stripe:#f1f8fc}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--ink:#f0f5fa;--mild:#b6c9d8;--line:#354958;--paper:#172630;--back:#0e1a23;--focus:#78d9c7;--hint:#16463f;--mark:#ff897e;--pale:#2d404d;--blue:#7ac8ff;--alert:#efbc71;--stripe:#203847}}
+*{box-sizing:border-box}body{margin:0;background:var(--back);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1240px;margin:auto;padding:28px 34px 46px}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3vw,34px);font-weight:700;letter-spacing:.02em}h2{font-size:21px}h3{font-size:16px}a{color:var(--blue);text-underline-offset:4px}header,.line,.menu,.filters,nav,.key{display:flex;gap:14px;align-items:center;flex-wrap:wrap}header,.line{justify-content:space-between}.tag{color:var(--focus);font-weight:700;font-size:13px;letter-spacing:.1em}small,.sub{color:var(--mild);font-size:14px}.sub{margin-top:6px}.menu a{font-size:14px}button,select,input{color:inherit;font:inherit;accent-color:var(--focus)}button,select{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:7px 13px;max-width:100%}button{cursor:pointer}button:hover{border-color:var(--focus)}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:3px}nav{border-bottom:1px solid var(--line);margin-top:20px;gap:24px}nav button{border-radius:0;background:none;border:0;border-bottom:3px solid transparent;padding:8px 2px;font-size:16px}nav button[aria-pressed=true]{font-weight:700;color:var(--focus);border-bottom-color:var(--focus)}.filters{margin-top:17px;gap:15px 24px}label{display:flex;gap:10px;align-items:center;min-width:0}section{background:var(--paper);border:1px solid var(--line);border-radius:13px;margin-top:18px;padding:19px 24px}.answer{font-size:17px;margin-bottom:12px;font-weight:650}.tone{color:var(--focus);font-weight:700}.warn{color:var(--mark);font-weight:600}.caution{color:var(--alert)}.cols{display:grid;gap:20px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px}.panel{min-width:0}.panel+ .panel{border-left:1px solid var(--line);padding-left:22px}table{border-collapse:collapse;width:100%;white-space:nowrap;line-height:1.4;font-size:14px}td,th{padding:7px 8px;text-align:right}th{font-weight:600;color:var(--mild);font-size:13px;background:var(--back)}td{border-top:1px solid var(--line)}td:first-child,th:first-child{text-align:left}td button{display:block;width:100%;height:100%;padding:3px 5px;border:1px solid transparent;text-align:left;background:none;color:var(--blue);font-weight:600}tr.live{background:var(--stripe)}tr.live td:first-child{box-shadow:inset 4px 0 var(--blue)}tr.best td:first-child button:after{content:" ★";color:var(--focus)}tr:hover td{background:var(--stripe)}.bar{display:flex;gap:10px;justify-content:flex-end;align-items:center}.track{display:block;height:9px;width:min(11vw,138px);background:var(--pale)}.track i{display:block;height:100%;background:var(--blue)}.best .track i{background:var(--focus)}.scroller{max-width:100%;overflow:auto}.bar b{font-weight:600;min-width:54px}.caption{color:var(--mild);font-size:13px;margin-top:11px}.key{font-size:13px;color:var(--mild)}.key>span:before{content:"";display:inline-block;width:11px;height:11px;background:var(--mark);margin-right:6px}.key>span:last-child:before{background:var(--blue)}.summary{margin-top:7px;line-height:1.9}.graph{margin-top:15px;border-top:1px solid var(--line);padding-top:16px}canvas{display:block;width:100%;height:182px;touch-action:pan-y}#when{display:block;width:100%;margin:0;height:26px}.slide{padding:0 14px 0 80px}.labelled{margin-top:8px;min-height:30px}code{font-family:ui-monospace,"Consolas",monospace;font-size:13px;overflow-wrap:anywhere}.meta{display:grid;gap:6px;grid-template-columns:92px minmax(0,1fr);font-size:14px}.meta dt{color:var(--mild)}.meta dd{margin:0}details{margin-top:15px;border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;color:var(--blue)}footer{color:var(--mild);font-size:13px;margin-top:18px}.smalltable{margin-top:10px}.smalltable td{padding:8px 7px}.smalltable th{padding:7px}
+@media(max-width:920px){main{padding:18px}section{padding:15px}.cols{grid-template-columns:1fr}.panel+ .panel{border-left:none;border-top:1px solid var(--line);padding:15px 0 0}.track{display:none}.filters{gap:12px}nav{gap:14px}td,th{padding:6px}.sub{font-size:13px}}
+@media(max-width:610px){main{padding:12px}section{padding:10px}nav{gap:6px 16px}nav button{font-size:14px}h2{font-size:18px}label{width:100%;display:grid;grid-template-columns:74px minmax(0,1fr);gap:6px}select{width:100%;padding:6px 5px}table{font-size:13px}.hide{display:none}.answer{font-size:15px}.smalltable td,.smalltable th{font-size:12px;padding:6px 3px}.caption{font-size:12px}.meta{grid-template-columns:72px minmax(0,1fr)}.bar b{min-width:0}.summary{font-size:14px}.key{gap:7px}.scroller{padding-bottom:5px}}
+@media(max-width:570px){
+#mainTable,#rows{display:block}
+#mainTable thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+#rows tr{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:1px 3px;border-top:1px solid var(--line);padding:4px 4px 10px}
+#rows td{border:0;padding:4px 3px;text-align:left}
+#rows td:first-child{grid-area:1/1/2/3}
+#rows td:last-child{grid-area:1/3/2/4;text-align:right}
+#rows td:nth-child(2):before,#rows td:nth-child(3):before,#rows td:nth-child(6):before{display:block;font-weight:400;color:var(--mild);font-size:12px}
+#rows td:nth-child(2):before{content:"最慢核"}
+#rows td:nth-child(3):before{content:"低段 / 400"}
+#rows td:nth-child(6):before{content:"完成块"}
+#rows td button{font-size:14px;padding:6px}
+.bar{justify-content:flex-start}
+}
+@media print{main{padding:0}body{background:var(--paper)}section{break-inside:avoid}.filters,nav,footer,.menu,.slide{display:none}table{font-size:11px}}
+</style></head>
+<body><main>
+<header><div><div class="tag">现代 SoC 芯片架构设计　 /　 gem5</div><h1>共享 DRAM 调度实验</h1></div><div class="menu"><a href="单次干预对照.html">10 ms 单次干预</a><a id="method" href="#">实验记录</a><a id="results" href="#">完整数据表</a></div></header>
+<p class="sub">4 颗 CPU、2 台 NPU、ISP 和 Display 共用一条内存通道。先确认每颗核和视频过线，再比较两台 NPU 在同一时间内能完成多少块。</p>
+<nav aria-label="切换实验组" id="tabs"></nav>
+<div class="filters">
+<label>输入条件<select id="condition"></select></label>
+<label>短时目标<select id="budget"><option value="5">低段 ≤ 5%</option><option value="10" selected>低段 ≤ 10%</option><option value="20">低段 ≤ 20%</option><option value="100">只看原验收</option></select></label>
+<label>排列方式<select id="order"><option value="source">按实验设计</option><option value="throughput">完成块从多到少</option><option value="low">低段从少到多</option><option value="core">最慢核从高到低</option></select></label>
+</div>
+<p id="detail" class="sub"></p>
+<section aria-label="同输入比较"><p class="answer" id="answer" aria-live="polite"></p>
+<div class="scroller"><table id="mainTable"><thead><tr><th>点选策略查看明细</th><th>最慢核</th><th>低段 / 400</th><th class="hide">最长连低</th><th class="hide">最长停顿</th><th>完成块</th><th>判定</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="caption">★ 表示在当前条件和约束下完成块最多的可用方案。标有“对照”的成本实验不参与排名。原验收要求四核全窗 IPC 均保留至少 90%，且 ISP 溢出和 Display 欠载均为 0。低段指任一核在 100 μs 内低于配对基准的 90%。</p>
+</section>
+<section id="caseDetail"><div class="line"><h2 id="selection"></h2><a id="evidence" href="#">原始汇总</a></div>
+<div class="cols"><div class="panel"><h3>四颗 CPU 的提交进度</h3>
+<div class="scroller"><table class="smalltable"><thead><tr><th>核</th><th>混跑指令</th><th>CPU-only 指令</th><th>保留率</th><th>低段</th></tr></thead><tbody id="cpus"></tbody></table></div></div>
+<div class="panel"><h3>NPU 完成量与视频交付</h3><div id="device" class="summary"></div></div></div>
+<div class="graph"><div class="line"><h3>40 ms 的逐段记录</h3><div class="key"><span>该核低于 90%</span><span>设备发出间隔</span></div></div>
+<canvas id="trace" role="img" aria-label="各处理器低段、发出间隔及 NPU 受限时长的时间轨迹"></canvas>
+<div class="slide"><input id="when" type="range" min="0" max="399" value="150" step="1" aria-label="查看某个 100 微秒片段"></div>
+<p id="point" class="labelled" aria-live="polite"></p>
+<p class="caption">滑动或点选时间轴查看每一段。间隔以 1 GHz 时钟周期计，数值越高，设备越少得到新发出机会。实际授予还取决于待发请求和发出资格。限速实验另画两台 NPU 被暂停的时间，色块越高表示该段内受限时间越长。</p></div>
+<details><summary>对应的程序、分母和原始数据位置</summary><dl class="meta" id="pointer"></dl></details>
+</section>
+<footer>所有数值均来自已完成的 gem5 仿真。选择约束只改变离线筛选结果。CPU-only 保留四颗核并关闭设备 DMA。每行都包含相同的 40 ms 计量窗，另有预热。复制整个复核目录后可打开数据链接。</footer>
+</main>
+<script id="data" type="application/json">__EXPERIMENTS__</script>
+<script>
+"use strict"
+const dataset=JSON.parse(document.querySelector("#data").textContent)
+const get=id=>document.getElementById(id)
+const number=n=>n.toLocaleString("en-US")
+const pct=n=>(100*n).toFixed(3)+"%"
+const set=(id,value)=>{get(id).textContent=value}
+const node=(tag,text,cl)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cl)e.className=cl;return e}
+const addCell=(tr,text,cl)=>{const td=node("td",text,cl);tr.append(td);return td}
+let index=0,caseKey="p100-c2",current=null
+function stage(){return dataset.tabs[index]}
+function group(){return stage().choices[+get("condition").value]}
+function chooseStage(i){
+  index=i
+  Array.from(get("tabs").children).forEach((x,n)=>x.setAttribute("aria-pressed",n===i))
+  get("condition").replaceChildren(...stage().choices.map((c,j)=>new Option(c.title,j)))
+  get("method").href="实验报告.html#"+stage().chapter
+  get("results").href=stage().source
+  set("detail",stage().detail)
+  if(i!==0)caseKey=""
+  refresh()
+}
+function refresh(){
+  const g=group(),rs=g.rows.slice(),limit=+get("budget").value
+  const compare={throughput:(a,b)=>b.tile-a.tile,low:(a,b)=>a.low-b.low,core:(a,b)=>b.ratio-a.ratio}
+  const fn=compare[get("order").value];if(fn)rs.sort(fn)
+  const eligible=r=>r.passmain&&r.low<=limit*4
+  const ranked=rs.filter(r=>!r.control),good=ranked.filter(eligible),best=Math.max(0,...good.map(r=>r.tile)),top=good.filter(r=>r.tile===best)
+  const win=top.map(r=>r.title).join("、")
+  set("answer",good.length?good.length+" / "+ranked.length+" 个方案符合条件。"+win+" 完成 "+number(best)+" 块。":"这组输入中没有符合当前要求的方案。")
+  const body=get("rows");body.replaceChildren()
+  if(!rs.some(x=>x.k===caseKey))caseKey=(top[0]||rs[0]).k
+  for(const r of rs){
+    const tr=node("tr");tr.dataset.case=r.k
+    if(!r.control&&eligible(r)&&r.tile===best)tr.classList.add("best")
+    const pick=node("button",r.title+(r.control?" · 对照":""));pick.type="button";pick.setAttribute("aria-controls","caseDetail")
+    pick.addEventListener("click",()=>select(r))
+    addCell(tr).append(pick)
+    addCell(tr,pct(r.ratio),r.ratio<.9?"warn":"")
+    addCell(tr,r.low,r.low>limit*4?"caution":"")
+    addCell(tr,r.long+" 段","hide")
+    addCell(tr,r.gap.toFixed(3)+" μs","hide")
+    const track=node("span",undefined,"track"),fill=node("i");fill.style.width=Math.min(100,r.tile/1000)+"%";track.append(fill)
+    const bar=node("div",undefined,"bar");bar.append(track,node("b",number(r.tile)));addCell(tr).append(bar)
+    addCell(tr,!r.passmain?"全窗未过":!eligible(r)?"低段超标":"通过",!r.passmain?"warn":!eligible(r)?"caution":"tone")
+    body.append(tr)
+  }
+  select(rs.find(x=>x.k===caseKey))
+}
+function select(r){
+  caseKey=r.k;current=r
+  for(const tr of get("rows").children){const match=tr.dataset.case===r.k;tr.classList.toggle("live",match);tr.querySelector("button").setAttribute("aria-pressed",match)}
+  const raw=dataset.runs[r.k]
+  set("selection",r.title+"　·　"+group().title)
+  get("evidence").href="data/"+raw.source+"/summary.csv"
+  get("cpus").replaceChildren()
+  r.cpu.forEach((v,i)=>{
+    const tr=node("tr");addCell(tr,i);addCell(tr,number(raw.inst[i]));addCell(tr,number(raw.binst[i]))
+    addCell(tr,pct(v),v<.9?"warn":i===r.core?"caution":"");addCell(tr,r.masksum[i]);get("cpus").append(tr)
+  })
+  get("device").replaceChildren()
+  r.npu.forEach((n,i)=>get("device").append(node("p","NPU "+i+"　"+number(n)+" 块，最长停顿 "+r.gaps[i].toFixed(3)+" μs")))
+  get("device").append(node("p","ISP 到期 "+number(raw.due[0])+" 行，溢出 "+r.lost[0]+" 行。Display 到期 "+number(raw.due[1])+" 行，欠载 "+r.lost[1]+" 行。"))
+  get("device").append(node("p","DMA 新发出机会 "+number(r.slot)+" 次，实际授予 "+number(r.grant)+" 次。","sub"))
+  if(raw.gate){
+    const pausetext=[0,1].map(i=>"NPU "+i+" 暂停 "+number(raw.exposure[i])+" μs，获准 "+number(raw["n"+i])+" 次").join("。")
+    get("device").append(node("p",pausetext+"。门控空过 "+number(raw.blocked)+" 次。"))
+    if(raw.source==="43C"||raw.source==="43D"){
+      get("device").append(node("p","共启动 "+raw.starts+" 次，32 周期档累计 "+number(raw.slowUs)+" μs。"))
+      if(raw.widths.some(Boolean))get("device").append(node("p","有效窗 20、50、100 μs 分别出现 "+raw.widths.join("、")+" 次。"))
+    }
+    if(raw.votes){
+      const counts=["0","1","a"].map(v=>Array.from(raw.votes).filter(t=>t===v).length)
+      get("device").append(node("p","按毫秒判定　挡 0 共 "+counts[0]+" 次，挡 1 共 "+counts[1]+" 次，无法区分 "+counts[2]+" 次。"+(raw.votes[0]==="-"?"首轮无可用历史，轮换限制。":"")))
+    }
+  }
+  const ptr=get("pointer");ptr.replaceChildren()
+  for(const [k,v] of [["混跑编号",r.k],["分母编号",raw.base],["实际启动",raw.origin],["混跑相对路径",raw.folder],["分母相对路径",raw.baseFolder],["本机查收据","python -X utf8 -B casecheck.py "+raw.source+" "+r.k],["本机掩码","data/"+raw.source+"/low_masks.csv"],[raw.gate?"低段宽度":"采样间隔",raw.s+" μs"],["核 0、2","依赖指针读"],["核 1、3",r.phase+" μs 交替计算和连续访存"]]){
+    const dd=node("dd")
+    if(k==="本机掩码"){const a=node("a",v);a.href=v;dd.append(a)}else dd.append(node("code",v))
+    ptr.append(node("dt",k),dd)
+  }
+  if(raw.sourceData){
+    const dd=node("dd"),a=node("a",raw.sourceData)
+    a.href=raw.sourceData;dd.append(a);ptr.append(node("dt","动作记录"),dd)
+  }
+  draw()
+}
+function draw(){
+  if(!current)return
+  const raw=dataset.runs[current.k],el=get("trace"),ctx=el.getContext("2d")
+  const bottom=raw.gate?216:155
+  el.style.height=(bottom+27)+"px"
+  const W=el.clientWidth,H=el.clientHeight,ratio=window.devicePixelRatio||1
+  el.width=Math.round(W*ratio);el.height=Math.round(H*ratio);ctx.setTransform(ratio,0,0,ratio,0,0)
+  const style=getComputedStyle(document.documentElement),color=name=>style.getPropertyValue("--"+name).trim()
+  const start=80,width=W-94,b=+get("when").value
+  ctx.font='13px "Segoe UI","Microsoft YaHei",sans-serif'
+  for(let k=0;k<4;k++){
+    const y=11+k*23
+    ctx.fillStyle=color("mild");ctx.fillText("CPU "+k,3,y+13)
+    ctx.fillStyle=color("pale");ctx.fillRect(start,y,width,15)
+    ctx.fillStyle=color("mark")
+    for(let j=0;j<400;j++)if((parseInt(raw.mask[j],16)>>k)&1)ctx.fillRect(start+width*j/400,y,Math.max(1/ratio,width/400),15)
+  }
+  const intervals=Array.from(raw.per,c=>8+4*parseInt(c,16)),maxp=Math.max(...intervals,32)
+  ctx.fillStyle=color("mild");ctx.fillText(maxp+" 周期",3,116);ctx.fillText("0",3,151)
+  ctx.fillStyle=color("pale");ctx.fillRect(start,107,width,44)
+  ctx.strokeStyle=color("blue");ctx.beginPath();ctx.lineWidth=1.9
+  intervals.forEach((p,i)=>{const y=151-44*p/maxp;ctx.lineTo(start+width*i/intervals.length,y);ctx.lineTo(start+width*(i+1)/intervals.length,y)});ctx.stroke()
+  if(raw.gate){
+    // The first row is the issue period. Pauses are a separate control dimension.
+    if(raw.slow.length){
+      ctx.fillStyle=color("pale");ctx.fillRect(start,103,width,50)
+      ctx.strokeStyle=color("blue");ctx.lineWidth=1.9;ctx.beginPath()
+      const setP=(t,p)=>ctx.lineTo(start+width*t/40000,151-44*p/maxp)
+      setP(0,24)
+      for(const [s,e] of raw.slow){setP(s,24);setP(s,32);setP(e,32);if(e<40000)setP(e,24)}
+      setP(40000,raw.slow.at(-1)[1]===40000?32:24);ctx.stroke()
+    }
+    for(let i=0;i<2;i++){
+      const y=162+28*i
+      ctx.fillStyle=color("mild");ctx.fillText("限 NPU "+i,3,y+14)
+      ctx.fillStyle=color("pale");ctx.fillRect(start,y,width,18)
+      ctx.fillStyle=color(i?"alert":"focus")
+      for(let j=0;j<400;j++){
+        const size=parseInt(raw.gate[i][j],21)*.9
+        if(size)ctx.fillRect(start+j*width/400,y+18-size,Math.max(1/ratio,width/400),size)
+      }
+    }
+  }
+  const x=start+(b+.5)*width/400
+  ctx.strokeStyle=color("ink");ctx.lineWidth=1.3;ctx.beginPath();ctx.moveTo(x,2);ctx.lineTo(x,bottom);ctx.stroke()
+  ctx.fillStyle=color("mild");ctx.textAlign="center"
+  for(let j=0;j<=40;j+=W>530?5:10)ctx.fillText(j,start+width*j/40,bottom+19)
+  ctx.textAlign="start";ctx.fillText("ms",3,bottom+19)
+  const mask=parseInt(raw.mask[b],16),affected=[0,1,2,3].filter(i=>(mask>>i)&1)
+  const spans=raw.s===50?intervals.slice(b*2,b*2+2):[intervals[Math.floor(b*100/raw.s)]]
+  let info="第 "+(b+1)+" 段　"+(b/10).toFixed(1)+"–"+((b+1)/10).toFixed(1)+" ms　｜　"+(affected.length?"低于 90% 的核为 "+affected.join("、"):"四核均达到 90%")+"　｜　"+(spans.length===2?"前后半段间隔分别为 ":"发出间隔 ")+spans.join("、")+" 周期"
+  if(raw.gate){
+    const slow=raw.slow.reduce((sum,[x,y])=>sum+Math.max(0,Math.min(y,100*b+100)-Math.max(x,100*b)),0)
+    const at=raw.gate.map(row=>parseInt(row[b],21)*5)
+    const txt=slow>0?(slow===100?"发出间隔 32 周期":"24 周期档 "+(100-slow)+" μs，32 周期档 "+slow+" μs"):"发出间隔 24 周期"
+    info=info.split("发出间隔 ")[0]+txt+"　｜　暂停 NPU 0 共 "+at[0]+" μs、NPU 1 共 "+at[1]+" μs"
+    if(raw.votes){
+      const vote=raw.votes[Math.floor(b/10)]
+      const chosen={"-":"首轮无历史，轮换","0":"定向限制 0","1":"定向限制 1",a:"无法区分，轮换"}[vote]
+      const offset=b%10
+      if(current.mode==="active" && offset<2)info+="　｜　本毫秒正在探测，240 μs 时才决定方向"
+      else if(current.mode==="active" && offset===2)info+="　｜　本段前 40 μs 仍在探测，之后"+chosen
+      else info+="　｜　"+(current.mode==="active"?"本毫秒探测后":"本毫秒")+chosen
+    }
+  }
+  set("point",info);get("when").setAttribute("aria-valuetext",info)
+}
+get("trace").addEventListener("pointerdown",ev=>{
+  const r=ev.currentTarget.getBoundingClientRect()
+  get("when").value=Math.max(0,Math.min(399,Math.floor((ev.clientX-r.left-80)/(r.width-94)*400)));draw()
+})
+get("condition").addEventListener("change",()=>{caseKey="";refresh()})
+for(const id of ["budget","order"])get(id).addEventListener("change",refresh)
+get("when").addEventListener("input",draw)
+window.addEventListener("resize",draw)
+window.matchMedia("(prefers-color-scheme:dark)").addEventListener("change",draw)
+dataset.tabs.forEach((t,i)=>{const b=node("button",t.title);b.type="button";b.addEventListener("click",()=>chooseStage(i));get("tabs").append(b)})
+// Anchors in the report use the measured case key and a one-based 100-us slice.
+function openMeasuredCase(){
+  const match=location.hash.match(/^#([a-zA-Z0-9_-]+)\/(\d{1,3})$/)
+  if(!match||+match[2]<1||+match[2]>400)return false
+  const target=match[1]
+  for(const [i,tab] of dataset.tabs.entries()){
+    const j=tab.choices.findIndex(c=>c.rows.some(r=>r.k===target))
+    if(j<0)continue
+    chooseStage(i)
+    get("condition").value=String(j)
+    get("when").value=String(Number(match[2])-1)
+    caseKey=target
+    refresh()
+    get("caseDetail").scrollIntoView({block:"start"})
+    return true
+  }
+  return false
+}
+window.addEventListener("hashchange",openMeasuredCase)
+if(!openMeasuredCase())chooseStage(0)
+</script></body></html>

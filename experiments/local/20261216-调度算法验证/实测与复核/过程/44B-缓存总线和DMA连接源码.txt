@@ -1,0 +1,114 @@
+181      system = System()
+ 182      system.clk_domain = SrcClockDomain(clock="1GHz", voltage_domain=VoltageDomain())
+ 183      system.mem_mode = "timing"
+ 184      system.mem_ranges = [AddrRange("512MiB")]
+ 185      system.cache_line_size = 64
+ 186      system.exit_on_work_items = True
+ 187      alternating = [str(args.binary.resolve()), str((args.binary_second or args.binary).resolve())]
+ 188      binaries = [alternating[index % 2] for index in range(cpu_count)]
+ 189      if args.cpu0_binary:
+ 190          assert args.layout in LAYOUTS
+ 191          binaries[0] = str(args.cpu0_binary.resolve())
+ 192      elif args.layout in LAYOUTS:
+ 193          raise RuntimeError("Address-layout runs require the mapped CPU0 program")
+ 194      cpus = [RiscvO3CPU(cpu_id=i, branchPred=Lab2BP()) for i in range(len(binaries))]
+ 195      system.cpu = cpus if cpu_count > 1 else cpus[0]
+ 196      if not args.shared_pipeline:
+ 197          system.l2bus = L2XBar()
+ 198          for cpu in cpus:
+ 199              cpu.icache = L1ICache()
+ 200              cpu.dcache = L1DCache()
+ 201              cpu.icache.connectCPU(cpu)
+ 202              cpu.dcache.connectCPU(cpu)
+ 203              cpu.icache.connectBus(system.l2bus)
+ 204              cpu.dcache.connectBus(system.l2bus)
+ 205          system.l2cache = L2Cache()
+ 206          system.l2cache.connectCPUSideBus(system.l2bus)
+ 207      system.membus = SystemXBar()
+ 208      if not args.shared_pipeline:
+ 209          system.l2cache.connectMemSideBus(system.membus)
+ 210      system.system_port = system.membus.cpu_side_ports
+ 211      if args.shared_pipeline:
+ 212          # SE does not apply RISC-V MMIO attributes to this page. Use a cacheless
+ 213          # timing path for the guest so the noncoherent DMA sees its stores.
+ 214          cpus[0].icache_port = system.membus.cpu_side_ports
+ 215          cpus[0].dcache_port = system.membus.cpu_side_ports
+ 216      dram_options = {"addr_mapping": args.dram_mapping} if args.dram_mapping else {}
+ 217      for channel in range(args.memory_channels):
+ 218          ctrl_name = "mem_ctrl" if channel == 0 else f"mem_ctrl{channel}"
+ 219          if args.memory_channels == 1:
+ 220              address_range = system.mem_ranges[0]
+ 221          else:
+ 222              # The row-before-channel mapping interleaves at aggregate row width.
+ 223              stripe = (args.channel_stripe if args.dram_mapping != "RoRaBaChCo" else
+ 224                        int(DDR3_1600_8x8.device_rowbuffer_size.value) * int(DDR3_1600_8x8.devices_per_rank.value))
+ 225              address_range = AddrRange(start=0, size=system.mem_ranges[0].size(),
+ 226                                        intlvHighBit=stripe.bit_length() - 1, intlvBits=1, intlvMatch=channel)
+ 227          setattr(system, ctrl_name, MemCtrl(dram=DDR3_1600_8x8(range=address_range, **dram_options)))
+ 228          getattr(system, ctrl_name).port = system.membus.mem_side_ports
+ 229      input_pair = [args.input, args.input_second or args.input]
+ 230      inputs = [input_pair[index % 2] for index in range(npu_count)]
+ 231      npus = []
+ 232      for index, matrix_input in enumerate(inputs):
+ 233          output = f"matrices{index}.out.bin" if npu_count > 1 else "matrices.out.bin"
+ 234          npus.append(TileNpu(
+ 235              clk_domain=system.clk_domain,
+ 236              compute_cycles=args.compute_cycles_second if index % 2 and args.compute_cycles_second is not None
+ 237                             else args.compute_cycles,
+ 238              delay_x1_cycles=args.delay_x1_cycles,
+ 239              max_in_flight=args.max_in_flight,
+ 240              output_ring_tiles=args.output_ring_tiles,
+ 241              reserved_pages=args.reserved_pages,
+ 242              trial_pool_pages=POOL_PAGES if index == 0 and args.layout in LAYOUTS else 0,
+ 243              trial_npu_pages=NPU_POOL_PAGES if index == 0 and args.layout in LAYOUTS else 0,
+ 244              verify_ring_file=str(out / f"ring{index}.bin") if args.map_probe=="ring" else "",
+ 245              pair_limit=1 if functional else 0,
+ 246              input_file=str(matrix_input.resolve()),
+ 247              output_file=str(out / output) if functional else "",
+ 248              trace=functional,
+ 249          ))
+ 250      if npus:
+ 251          system.npu = npus if npu_count > 1 else npus[0]
+ 252      for npu in npus:
+ 253          npu.dma = system.membus.cpu_side_ports
+ 254  
+ 255      streams = []
+ 256      if stream_types:
+ 257          from m5.objects import StreamDma
+ 258  
+ 259          system.stream = [StreamDma(clk_domain=system.clk_domain,
+ 260                                     width=args.stream_width, height=args.stream_height, fps=args.stream_fps,
+ 261                                     pixel_bytes=args.stream_pixel_bytes, buffer_lines=args.stream_buffer,
+ 262                                     ring_lines=args.stream_ring, max_in_flight=args.stream_in_flight,
+ 263                                     processing=args.stream_processing, prefill=args.stream_prefill,
+ 264                                     phase=args.display_phase if kind in ("display", "paced-read") else args.isp_phase,
+ 265                                     trace_first=args.stream_trace_first, trace_count=args.stream_trace_count,
+ 266                                     **({"trace_losses": True} if args.stream_loss_trace else {}),
+ 267                                     online_slack=args.dma_policy == "online",
+ 268                                     read=kind in ("display", "paced-read"), paced=kind.startswith("paced-"))
+ 269                           for kind in stream_types]
+ 270          streams = list(system.stream)
+ 271          for stream in streams:
+ 272              stream.dma = system.membus.cpu_side_ports
+ 273      budget = None
+ 274      if npu_count > 1 or streams:
+ 275          from m5.objects import NpuDmaBudget
+ 276  
+ 277          system.dma_budget = NpuDmaBudget(clients=npus, period_cycles=args.budget_period,
+ 278                                           earliest_use=args.dma_policy == "earliest",
+ 279                                           clk_domain=system.clk_domain, trace=functional)
+ 280          if args.dma_policy == "rr":
+ 281              system.dma_budget.borrow = True
+ 282          if streams:
+ 283              system.dma_budget.streams = streams
+ 284          if args.dma_policy == "rt":
+ 285              system.dma_budget.real_time = True
+ 286          if args.dma_policy in ("slack", "online", "slack-npu-rr"):
+ 287              system.dma_budget.dynamic = True
+ 288              system.dma_budget.age_slots = args.age_slots
+ 289              system.dma_budget.service = args.dma_service
+ 290              if args.media_guard_tail is not None:
+ 291                  system.dma_budget.media_guard_tail = args.media_guard_tail
+ 292              if args.dma_policy == "slack-npu-rr":
+ 293                  system.dma_budget.npu_round_robin = True
+ 294          budget = system.dma_budget

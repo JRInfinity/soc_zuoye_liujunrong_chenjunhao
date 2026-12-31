@@ -1,0 +1,6 @@
+Import('*')
+
+SimObject('TileNpu.py', sim_objects=['TileNpu', 'NpuDmaBudget', 'StreamDma'])
+Source('tile_npu.cc')
+Source('dma_budget.cc')
+Source('stream_dma.cc')

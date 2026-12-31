@@ -1,0 +1,10 @@
+--- system_common_warmup.py
++++ system_guard_rr.py
+@@ -261,6 +261,7 @@
+         cpu.workload = Process(cmd=[binary], pid=100 + index)
+         cpu.createThreads()
+     root = Root(full_system=False, system=system)
++    system.dma_budget.npu_round_robin = True
+     m5.instantiate()
+     if args.shared_pipeline and not cpus[0].workload[0].map(0x50000000, npus[0].physicalBase(), 4096, False):
+         raise RuntimeError("Could not map the NPU shared page into the CPU process")

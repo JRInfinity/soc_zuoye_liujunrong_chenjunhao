@@ -1,0 +1,419 @@
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import m5
+from m5.objects import (
+    AddrRange, BranchPredictor, DDR3_1600_8x8, L2XBar, MemCtrl,
+    Process, ReturnAddrStack, RiscvO3CPU, Root, SEWorkload, SimpleBTB,
+    SrcClockDomain, System, SystemXBar, TAGE_SC_L_64KB, TileNpu, VoltageDomain,
+)
+
+
+def simulate_for(ticks):
+    start = m5.curTick()
+    event = m5.simulate(ticks)
+    end = m5.curTick()
+    if end != start + ticks or event.getCause() != "simulate() limit reached":
+        raise RuntimeError(f"Simulation stopped early at {end}: {event.getCause()}")
+    return end
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--gem5-source", required=True, type=Path)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--binary-second", type=Path)
+    parser.add_argument("--cpu-count", type=int)
+    parser.add_argument("--mode", required=True, choices=("functional", "performance", "cpu-only"))
+    parser.add_argument("--input", required=True, type=Path)
+    parser.add_argument("--compute-cycles", type=int, default=1000)
+    parser.add_argument("--compute-cycles-second", type=int)
+    parser.add_argument("--delay-x1-cycles", type=int, default=0)
+    parser.add_argument("--max-in-flight", type=int, default=8)
+    parser.add_argument("--output-ring-tiles", type=int, default=2)
+    parser.add_argument("--reserved-pages", type=int, default=1)
+    parser.add_argument("--warmup-ticks", type=int, default=50_000_000)
+    parser.add_argument("--roi-ticks", type=int, default=500_000_000)
+    parser.add_argument("--roi-slices", type=int, default=1)
+    parser.add_argument("--input-second", type=Path)
+    parser.add_argument("--npu-count", type=int)
+    parser.add_argument("--dma-policy", choices=("fixed", "rr", "earliest", "rt", "slack", "online", "slack-npu-rr"),
+                        default="fixed")
+    parser.add_argument("--budget-period", type=int, default=8)
+    parser.add_argument("--budget-track", help="Comma-separated fixed replay periods, one per ROI slice")
+    parser.add_argument("--age-slots", type=int, default=32)
+    parser.add_argument("--dma-service", default="80ns")
+    parser.add_argument("--media-guard-tail", help="Enable the cumulative media guard with this response margin")
+    parser.add_argument("--stagger-slices", type=int, default=0)
+    parser.add_argument("--feedback-baseline", type=Path)
+    parser.add_argument("--feedback-max-period", type=int, default=32)
+    parser.add_argument("--feedback-up-confirm", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--replay-budget", type=Path)
+    parser.add_argument("--mechanism-stats", action="store_true")
+    parser.add_argument("--mechanism-trace", action="store_true")
+    parser.add_argument("--unified-rt-warmup", action="store_true",
+                        help="Use static RT from device start through the warmup boundary")
+    parser.add_argument("--trace-warmup", action="store_true",
+                        help="Capture the warmup grant hash, boundary state and first ROI issue")
+    parser.add_argument("--row-output", action="store_true", help="Materialize rows with the 256 or 47 cycle row schedule")
+    parser.add_argument("--phase4c-dma-trace", action="store_true", help="Trace per-row and timing-port events in short tests")
+    parser.add_argument("--active-npus", choices=("both", "none", "0", "1"), default="both")
+    parser.add_argument("--wait-stats", action="store_true")
+    parser.add_argument("--progress-stats", action="store_true")
+    parser.add_argument("--streams", default="", help="Comma-separated isp, display, paced-read, paced-write")
+    parser.add_argument("--stream-active", help="Subset of configured stream types to activate")
+    parser.add_argument("--stream-width", type=int, default=1920)
+    parser.add_argument("--stream-height", type=int, default=1080)
+    parser.add_argument("--stream-fps", type=int, default=60)
+    parser.add_argument("--stream-pixel-bytes", type=int, default=3)
+    parser.add_argument("--stream-buffer", type=int, default=3)
+    parser.add_argument("--stream-ring", type=int, default=64)
+    parser.add_argument("--stream-in-flight", type=int, default=8)
+    parser.add_argument("--stream-processing", default="2us")
+    parser.add_argument("--stream-prefill", default="50us")
+    parser.add_argument("--isp-phase", default="0ns", help="Delay ISP raster epoch")
+    parser.add_argument("--display-phase", default="0ns", help="Delay Display raster epoch after prefill")
+    parser.add_argument("--stream-trace-first", type=int, default=0)
+    parser.add_argument("--stream-trace-count", type=int, default=0)
+    parser.add_argument("--stream-loss-trace", action="store_true",
+                        help="Log every stream overflow and underflow with its raster index")
+    parser.add_argument("--shared-pipeline", action="store_true")
+    parser.add_argument("--memory-channels", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--dram-mapping", choices=("RoRaBaCoCh", "RoCoRaBaCh", "RoRaBaChCo"))
+    parser.add_argument("--channel-stripe", type=int, choices=(64, 128, 256), default=64)
+    args = parser.parse_args()
+    cpu_count = args.cpu_count if args.cpu_count is not None else 1 + bool(args.binary_second)
+    npu_count = args.npu_count if args.npu_count is not None else 1 + bool(args.input_second)
+    stream_types = args.streams.split(",") if args.streams else []
+    allowed = {"isp", "display", "paced-read", "paced-write"}
+    active_streams = stream_types if args.stream_active is None else args.stream_active.split(",")
+    if not set(stream_types) <= allowed or len(set(stream_types)) != len(stream_types) or not set(active_streams) <= set(stream_types):
+        parser.error("Invalid or duplicated stream type or activation selection")
+    if cpu_count < 1 or npu_count < 0:
+        parser.error("CPU count must be positive and NPU count nonnegative")
+    if args.stream_trace_first < 0 or not 0 <= args.stream_trace_count <= 32:
+        parser.error("Trace must specify at most 32 consecutive media lines")
+    if args.dma_policy == "online" and not stream_types:
+        parser.error("Online slack requires at least one streaming device")
+    if args.dma_policy == "slack-npu-rr" and (npu_count < 2 or not stream_types):
+        parser.error("Media slack with NPU round robin requires multiple NPUs and at least one stream")
+    if args.roi_slices < 1 or args.roi_ticks < 1 or args.roi_ticks % args.roi_slices:
+        parser.error("The measurement interval must divide into positive equal slices")
+    functional = args.mode == "functional"
+    if args.unified_rt_warmup and args.dma_policy not in ("rt", "slack"):
+        parser.error("Unified RT warmup is defined here for RT, slack, or guarded slack")
+    if (args.unified_rt_warmup or args.trace_warmup) and (args.mode != "performance" or not (npu_count > 1 or stream_types)):
+        parser.error("Warmup controls require a running shared budget in performance mode")
+    effective_cycles = [args.compute_cycles_second if i % 2 and args.compute_cycles_second is not None
+                        else args.compute_cycles for i in range(npu_count)]
+    if args.row_output and (not effective_cycles or any(c not in (256, 47) for c in effective_cycles)):
+        parser.error("Row output requires a 256 or 47 cycle NPU schedule")
+    if args.phase4c_dma_trace and not functional and args.roi_ticks > 500_000_000:
+        parser.error("Per-request tracing is only available for a short test")
+    if args.shared_pipeline and (not functional or cpu_count != 1 or npu_count != 1 or stream_types):
+        parser.error("Shared pipeline regression requires one CPU and one NPU in functional mode")
+    if args.active_npus in ("0", "1") and (npu_count < 2 or args.mode != "performance" or
+                                       args.stagger_slices):
+        parser.error("An exclusive NPU run requires dual NPU configuration with a simultaneous launch")
+    if args.stagger_slices and (not args.input_second or args.mode != "performance" or
+                                not 1 <= args.stagger_slices < args.roi_slices):
+        parser.error("Stagger must start the second NPU at an interior performance ROI boundary")
+    if args.media_guard_tail is not None and (args.dma_policy not in ("slack", "slack-npu-rr") or
+                                            not {"isp", "display"}.intersection(stream_types)):
+        parser.error("The media guard requires slack or slack-npu-rr with ISP or Display")
+    if args.feedback_baseline and (npu_count + len(stream_types) < 2 or cpu_count < 2 or args.mode != "performance"):
+        parser.error("Feedback requires multiple CPUs and DMA sources in performance mode")
+    if args.feedback_baseline and not 8 <= args.budget_period <= args.feedback_max_period:
+        parser.error("The initial feedback period must be within the common control bounds")
+    if args.replay_budget and (npu_count < 2 or args.mode != "performance" or args.feedback_baseline):
+        parser.error("Budget replay requires a dual NPU performance run without live feedback")
+    periods = [int(period) for period in args.budget_track.split(",")] if args.budget_track else []
+    if periods and (args.replay_budget or args.feedback_baseline or args.mode != "performance" or
+                    len(periods) != args.roi_slices or min(periods) < 1 or periods[0] != args.budget_period):
+        parser.error("Fixed budget track must cover the ROI and start with budget-period")
+    if args.mechanism_trace and (not args.mechanism_stats or args.roi_ticks > 500_000_000):
+        parser.error("Detailed traces require mechanism statistics and at most a 500-us ROI")
+    out = Path(m5.options.outdir).resolve()
+
+    sys.path.insert(0, str(args.gem5_source / "configs"))
+    from learning_gem5.part1.caches import L1DCache, L1ICache, L2Cache
+
+    class Lab2BP(BranchPredictor):
+        conditionalBranchPred = TAGE_SC_L_64KB()
+        btb = SimpleBTB(numEntries=2048)
+        ras = ReturnAddrStack(numEntries=48)
+        instShiftAmt = 2
+
+    system = System()
+    system.clk_domain = SrcClockDomain(clock="1GHz", voltage_domain=VoltageDomain())
+    system.mem_mode = "timing"
+    system.mem_ranges = [AddrRange("512MiB")]
+    system.cache_line_size = 64
+    system.exit_on_work_items = True
+    alternating = [str(args.binary.resolve()), str((args.binary_second or args.binary).resolve())]
+    binaries = [alternating[index % 2] for index in range(cpu_count)]
+    cpus = [RiscvO3CPU(cpu_id=i, branchPred=Lab2BP()) for i in range(len(binaries))]
+    system.cpu = cpus if cpu_count > 1 else cpus[0]
+    if not args.shared_pipeline:
+        system.l2bus = L2XBar()
+        for cpu in cpus:
+            cpu.icache = L1ICache()
+            cpu.dcache = L1DCache()
+            cpu.icache.connectCPU(cpu)
+            cpu.dcache.connectCPU(cpu)
+            cpu.icache.connectBus(system.l2bus)
+            cpu.dcache.connectBus(system.l2bus)
+        system.l2cache = L2Cache()
+        system.l2cache.connectCPUSideBus(system.l2bus)
+    system.membus = SystemXBar()
+    if not args.shared_pipeline:
+        system.l2cache.connectMemSideBus(system.membus)
+    system.system_port = system.membus.cpu_side_ports
+    if args.shared_pipeline:
+        # SE does not apply RISC-V MMIO attributes to this page. Use a cacheless
+        # timing path for the guest so the noncoherent DMA sees its stores.
+        cpus[0].icache_port = system.membus.cpu_side_ports
+        cpus[0].dcache_port = system.membus.cpu_side_ports
+    dram_options = {"addr_mapping": args.dram_mapping} if args.dram_mapping else {}
+    for channel in range(args.memory_channels):
+        ctrl_name = "mem_ctrl" if channel == 0 else f"mem_ctrl{channel}"
+        if args.memory_channels == 1:
+            address_range = system.mem_ranges[0]
+        else:
+            # The row-before-channel mapping interleaves at aggregate row width.
+            stripe = (args.channel_stripe if args.dram_mapping != "RoRaBaChCo" else
+                      int(DDR3_1600_8x8.device_rowbuffer_size.value) * int(DDR3_1600_8x8.devices_per_rank.value))
+            address_range = AddrRange(start=0, size=system.mem_ranges[0].size(),
+                                      intlvHighBit=stripe.bit_length() - 1, intlvBits=1, intlvMatch=channel)
+        setattr(system, ctrl_name, MemCtrl(dram=DDR3_1600_8x8(range=address_range, **dram_options)))
+        getattr(system, ctrl_name).port = system.membus.mem_side_ports
+    input_pair = [args.input, args.input_second or args.input]
+    inputs = [input_pair[index % 2] for index in range(npu_count)]
+    npus = []
+    for index, matrix_input in enumerate(inputs):
+        output = f"matrices{index}.out.bin" if npu_count > 1 else "matrices.out.bin"
+        npus.append(TileNpu(
+            clk_domain=system.clk_domain,
+            compute_cycles=effective_cycles[index],
+            delay_x1_cycles=args.delay_x1_cycles,
+            max_in_flight=args.max_in_flight,
+            output_ring_tiles=args.output_ring_tiles,
+            reserved_pages=args.reserved_pages,
+            pair_limit=1 if functional else 0,
+            input_file=str(matrix_input.resolve()),
+            output_file=str(out / output) if functional else "",
+            trace=functional,
+            row_output=args.row_output,
+            phase4c_trace=args.phase4c_dma_trace,
+        ))
+    if npus:
+        system.npu = npus if npu_count > 1 else npus[0]
+    for npu in npus:
+        npu.dma = system.membus.cpu_side_ports
+
+    streams = []
+    if stream_types:
+        from m5.objects import StreamDma
+
+        system.stream = [StreamDma(clk_domain=system.clk_domain,
+                                   width=args.stream_width, height=args.stream_height, fps=args.stream_fps,
+                                   pixel_bytes=args.stream_pixel_bytes, buffer_lines=args.stream_buffer,
+                                   ring_lines=args.stream_ring, max_in_flight=args.stream_in_flight,
+                                   processing=args.stream_processing, prefill=args.stream_prefill,
+                                   phase=args.display_phase if kind in ("display", "paced-read") else args.isp_phase,
+                                   trace_first=args.stream_trace_first, trace_count=args.stream_trace_count,
+                                   **({"trace_losses": True} if args.stream_loss_trace else {}),
+                                   online_slack=args.dma_policy == "online",
+                                   read=kind in ("display", "paced-read"), paced=kind.startswith("paced-"))
+                         for kind in stream_types]
+        streams = list(system.stream)
+        for stream in streams:
+            stream.dma = system.membus.cpu_side_ports
+    budget = None
+    if npu_count > 1 or streams:
+        from m5.objects import NpuDmaBudget
+
+        system.dma_budget = NpuDmaBudget(clients=npus, period_cycles=args.budget_period,
+                                         earliest_use=args.dma_policy == "earliest",
+                                         clk_domain=system.clk_domain, trace=functional,
+                                         unified_rt_warmup=args.unified_rt_warmup, trace_warmup=args.trace_warmup)
+        if args.dma_policy == "rr":
+            system.dma_budget.borrow = True
+        if streams:
+            system.dma_budget.streams = streams
+        if args.dma_policy == "rt":
+            system.dma_budget.real_time = True
+        if args.dma_policy in ("slack", "online", "slack-npu-rr"):
+            system.dma_budget.dynamic = True
+            system.dma_budget.age_slots = args.age_slots
+            system.dma_budget.service = args.dma_service
+            if args.media_guard_tail is not None:
+                system.dma_budget.media_guard_tail = args.media_guard_tail
+            if args.dma_policy == "slack-npu-rr":
+                system.dma_budget.npu_round_robin = True
+        budget = system.dma_budget
+
+    system.workload = SEWorkload.init_compatible(binaries[0])
+    for index, (cpu, binary) in enumerate(zip(cpus, binaries)):
+        cpu.createInterruptController()
+        cpu.workload = Process(cmd=[binary], pid=100 + index)
+        cpu.createThreads()
+    root = Root(full_system=False, system=system)
+    m5.instantiate()
+    if args.shared_pipeline and not cpus[0].workload[0].map(0x50000000, npus[0].physicalBase(), 4096, False):
+        raise RuntimeError("Could not map the NPU shared page into the CPU process")
+
+    markers = []
+    for _ in cpus:
+        event = m5.simulate(500_000_000_000)
+        if event.getCause() != "workbegin":
+            raise RuntimeError(f"Missing CPU workbegin at {m5.curTick()}: {event.getCause()}")
+        markers.append(m5.curTick())
+    workbegin = m5.curTick()
+    replay_periods = periods
+    if args.replay_budget:
+        reference = json.loads(args.replay_budget.read_text())
+        changes = reference["feedback"]
+        step = args.roi_ticks // args.roi_slices
+        expected_start = workbegin + args.warmup_ticks
+        if reference["roi_start"] != expected_start or not changes or any(
+            change["tick"] != expected_start + (index + 1) * step for index, change in enumerate(changes)
+        ):
+            raise ValueError("Budget replay and reference time boundaries differ")
+        replay_periods = [change["period_cycles"] for change in changes]
+        if replay_periods[0] != args.budget_period:
+            raise ValueError("Replay must start with the same budget interval as the reference")
+        replay_periods = (replay_periods + [replay_periods[-1]] * args.roi_slices)[:args.roi_slices]
+    if args.mechanism_trace:
+        for npu in npus:
+            npu.setTraceWindow(workbegin + args.warmup_ticks + args.roi_ticks)
+    npu_start_ticks = [None] * len(npus)
+    if args.mode != "cpu-only":
+        indices = range(1 if args.stagger_slices else len(npus))
+        if args.active_npus == "none":
+            indices = ()
+        elif args.active_npus != "both":
+            indices = (int(args.active_npus),)
+        for index in indices:
+            if args.shared_pipeline:
+                npus[index].startShared()
+            else:
+                npus[index].start()
+            npu_start_ticks[index] = m5.curTick()
+        for kind, stream in zip(stream_types, streams):
+            if kind in active_streams:
+                stream.start()
+        if budget:
+            budget.start()
+
+    if not functional:
+        simulate_for(args.warmup_ticks)
+    if args.unified_rt_warmup or args.trace_warmup:
+        budget.beginRoi()
+    if args.trace_warmup:
+        for npu in npus:
+            npu.dumpPipelineState()
+    if args.wait_stats:
+        for npu in npus:
+            npu.sampleWait()
+    m5.stats.reset()
+    start = m5.curTick()
+    if args.progress_stats:
+        for npu in npus:
+            npu.beginProgressWindow()
+    stream_start = [stream.snapshot() for stream in streams]
+    if args.mechanism_stats:
+        for npu in npus:
+            npu.dumpDmaState()
+            if args.phase4c_dma_trace and not args.row_output:
+                npu.dumpPipelineState()
+    feedback = []
+    if args.feedback_baseline:
+        from check_run import l1d_read_sample, read_stats
+
+        baseline_stats = read_stats(args.feedback_baseline)
+        core_names = [f"cpu{i}" for i in range(cpu_count)]
+        baseline_wait = [total / count for total, count in
+                         (l1d_read_sample(baseline_stats, core) for core in core_names)]
+        previous = [(0, 0)] * cpu_count
+        period = args.budget_period
+        high_wait_streak = 0
+        feedback_stats = out / "stats.txt"
+        stats_offset = feedback_stats.stat().st_size
+
+    if args.shared_pipeline:
+        causes = [m5.simulate(500_000_000).getCause() for _ in range(2)]
+        if sorted(causes) != ["NPU tile pairs completed", "workend"]:
+            raise RuntimeError(f"CPU/NPU shared pipeline did not complete: {causes}")
+        cause = "guest verified both output tiles"
+        end = m5.curTick()
+    elif functional:
+        for _ in npus:
+            event = m5.simulate(500_000_000)
+            cause = event.getCause()
+            if cause != "NPU tile pairs completed":
+                raise RuntimeError(f"NPU run incomplete at {m5.curTick()}: {cause}")
+        end = m5.curTick()
+    else:
+        for index in range(args.roi_slices):
+            if replay_periods and index:
+                budget.setPeriodCycles(replay_periods[index])
+            if args.stagger_slices and index == args.stagger_slices:
+                npus[1].start()
+                npu_start_ticks[1] = m5.curTick()
+            end = simulate_for(args.roi_ticks // args.roi_slices)
+            if args.wait_stats:
+                for npu in npus:
+                    npu.sampleWait()
+            if index + 1 < args.roi_slices or args.feedback_baseline:
+                m5.stats.dump()
+            if args.feedback_baseline:
+                stats = read_stats(feedback_stats, stats_offset)
+                stats_offset = feedback_stats.stat().st_size
+                current = [l1d_read_sample(stats, core) for core in core_names]
+                ratios = [(now[0] - prior[0]) / (now[1] - prior[1]) / baseline
+                          for now, prior, baseline in zip(current, previous, baseline_wait)]
+                previous = current
+                max_wait = max(ratios)
+                high_wait_streak = high_wait_streak + 1 if max_wait > 1.12 else 0
+                next_period = period
+                if high_wait_streak >= args.feedback_up_confirm:
+                    next_period = min(period + 4, args.feedback_max_period)
+                elif max_wait < 1.05:
+                    next_period = max(period - 4, 8)
+                feedback.append({"tick": end, "period_cycles": period,
+                                 "core_wait_ratios": ratios, "next_period_cycles": next_period})
+                if index + 1 < args.roi_slices:
+                    budget.setPeriodCycles(next_period)
+                period = next_period
+        cause = "simulate() limit reached"
+    if args.mechanism_stats:
+        for npu in npus:
+            npu.dumpDmaState()
+            if args.phase4c_dma_trace and not args.row_output:
+                npu.dumpPipelineState()
+
+    info = {"mode": args.mode, "workbegin": workbegin,
+            "workbegin_ticks": markers, "binaries": binaries,
+            "cpu_count": cpu_count, "npu_count": npu_count,
+            "memory_channels": args.memory_channels,
+            "stream_types": stream_types, "stream_start": stream_start,
+            "stream_end": [stream.snapshot() for stream in streams],
+            "npu_start_ticks": npu_start_ticks, "feedback": feedback,
+            "wait_stats": args.wait_stats, "dma_policy": args.dma_policy, "budget_period": args.budget_period,
+            "roi_slices": args.roi_slices, "replay_periods": replay_periods,
+            "roi_start": start, "roi_end": end, "cause": cause,
+            "clock_period_ticks": 1000, "ticks_per_second": 10**12}
+    if args.unified_rt_warmup or args.trace_warmup or args.row_output or args.phase4c_dma_trace:
+        info.update(unified_rt_warmup=args.unified_rt_warmup, row_output=args.row_output,
+                    phase4c_dma_trace=args.phase4c_dma_trace, trace_warmup=args.trace_warmup)
+    (out / "run.json").write_text(json.dumps(info, indent=2) + "\n")
+    if not (args.mechanism_trace or args.stream_trace_count or args.stream_loss_trace or
+            args.phase4c_dma_trace or args.trace_warmup):
+        print(f"FINAL_ROI {json.dumps(info)}", flush=True)
+
+
+if __name__ == "__m5_main__":
+    main()

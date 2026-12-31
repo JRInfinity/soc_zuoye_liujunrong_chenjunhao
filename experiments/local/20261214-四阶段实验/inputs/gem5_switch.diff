@@ -1,0 +1,611 @@
+--- a/npu/TileNpu.py
++++ b/npu/TileNpu.py
+@@ -12,7 +12,8 @@
+                    PyBindMethod("physicalBase"), PyBindMethod("sampleWait"),
+                    PyBindMethod("beginProgressWindow"),
+                    PyBindMethod("setTraceWindow"), PyBindMethod("dumpDmaState"),
+-                   PyBindMethod("dumpPipelineState")]
++                   PyBindMethod("dumpPipelineState"), PyBindMethod("enableOutputAudit"),
++                   PyBindMethod("beginOutputWindow"), PyBindMethod("dumpOutputAudit")]
+ 
+     dma = RequestPort("64-byte non-cacheable timing requests")
+     system = Param.System(Parent.any, "Shared system")
+@@ -33,7 +34,7 @@
+     type = "StreamDma"
+     cxx_header = "soc_final_npu/stream_dma.hh"
+     cxx_class = "gem5::StreamDma"
+-    cxx_exports = [PyBindMethod("start"), PyBindMethod("snapshot")]
++    cxx_exports = [PyBindMethod("start"), PyBindMethod("snapshot"), PyBindMethod("dumpOutputAudit")]
+ 
+     dma = RequestPort("Streaming timing DMA")
+     system = Param.System(Parent.any, "Shared system")
+@@ -59,7 +60,8 @@
+     type = "NpuDmaBudget"
+     cxx_header = "soc_final_npu/dma_budget.hh"
+     cxx_class = "gem5::NpuDmaBudget"
+-    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles"), PyBindMethod("beginRoi")]
++    cxx_exports = [PyBindMethod("start"), PyBindMethod("setPeriodCycles"), PyBindMethod("beginRoi"),
++                   PyBindMethod("dumpRoiAudit")]
+ 
+     clients = VectorParam.TileNpu([], "NPUs eligible for an issue slot")
+     streams = VectorParam.StreamDma([], "Real-time streams eligible for issue")
+--- a/npu/dma_budget.cc
++++ b/npu/dma_budget.cc
+@@ -89,18 +89,23 @@
+ NpuDmaBudget::observeBoundary(std::optional<unsigned> selected)
+ {
+     const unsigned code = selected ? *selected + 1 : 0;
++    auto &digest = roiBegun ? roiHash : warmupHash;
++    // Hash every opportunity, including idle ones, using the same format as 4C.
++    for (uint64_t word : {uint64_t(curTick()), uint64_t(code)}) {
++        for (unsigned byte = 0; byte < 8; ++byte) {
++            digest ^= (word >> (byte * 8)) & 0xff;
++            digest *= 1099511628211ULL;
++        }
++    }
++    previousSlot = curTick();
+     if (!roiBegun) {
+-        // FNV-1a over (absolute tick, selected source + 1), LE uint64 each.
+-        for (uint64_t word : {uint64_t(curTick()), uint64_t(code)}) {
+-            for (unsigned byte = 0; byte < 8; ++byte) {
+-                warmupHash ^= (word >> (byte * 8)) & 0xff;
+-                warmupHash *= 1099511628211ULL;
+-            }
+-        }
+         ++warmupSlots;
+         warmupGrants += selected.has_value();
+-        previousSlot = curTick();
+-    } else if (firstRoiSlot || (selected && firstRoiGrant)) {
++        return;
++    }
++    ++roiSlots;
++    roiGrants += selected.has_value();
++    if (firstRoiSlot || (selected && firstRoiGrant)) {
+         std::cout << "BUDGET_ROI_SLOT tick=" << curTick() << " source_code=" << code
+                   << " turn=" << turn << " first_slot=" << firstRoiSlot
+                   << " first_grant=" << (selected && firstRoiGrant)
+@@ -110,6 +115,19 @@
+         if (selected)
+             firstRoiGrant = false;
+     }
++}
++
++void
++NpuDmaBudget::dumpRoiAudit() const
++{
++    fatal_if(!params().trace_warmup || !roiBegun, "ROI audit requires the traced budget");
++    std::cout << "E_GATE tick=" << curTick() << " previous=" << previousSlot
++              << " next=" << (issueEvent.scheduled() ? issueEvent.when() : 0)
++              << " period=" << periodCycles << " slots=" << roiSlots << " grants=" << roiGrants
++              << " hash=" << roiHash << " turn=" << turn << " npu_turn=" << npuTurn << " ages=";
++    for (unsigned i = 0; i < ages.size(); ++i)
++        std::cout << (i ? "|" : "") << ages[i];
++    std::cout << '\n';
+ }
+ 
+ std::optional<unsigned>
+--- a/npu/dma_budget.hh
++++ b/npu/dma_budget.hh
+@@ -20,6 +20,7 @@
+     void start();
+     void setPeriodCycles(unsigned cycles);
+     void beginRoi();
++    void dumpRoiAudit() const;
+ 
+   private:
+     void step();
+@@ -48,6 +49,9 @@
+     uint64_t warmupSlots = 0;
+     uint64_t warmupGrants = 0;
+     uint64_t warmupHash = 14695981039346656037ULL;
++    uint64_t roiSlots = 0;
++    uint64_t roiGrants = 0;
++    uint64_t roiHash = 14695981039346656037ULL;
+     std::vector<SocDmaClient *> sources;
+     std::vector<unsigned> ages;
+     std::vector<std::tuple<Tick, unsigned, unsigned>> pendingMedia;
+--- a/npu/stream_dma.cc
++++ b/npu/stream_dma.cc
+@@ -332,4 +332,24 @@
+             discarded, bufferedBytes, lines.size(), readyLines, inflightBytes,
+             blocked ? blocked->getSize() : 0, newCount, rejectionCount, retriesCount, epoch};
+ }
+-}
++
++void
++StreamDma::dumpOutputAudit() const
++{
++    std::cout << "E_MEDIA " << name() << " tick=" << curTick() << " base=" << base
++              << " active=" << active << " epoch=" << epoch << " next_index=" << nextPrefetch
++              << " raster_due=" << (rasterEvent.scheduled() ? rasterEvent.when() : 0)
++              << " in_flight=" << inflight << " retained_addr=" << (blocked ? blocked->getAddr() : 0)
++              << " grant_spacing=" << grantSpacing << " response_tail=" << responseTail << " snapshot=";
++    const auto state = snapshot();
++    for (unsigned i = 0; i < state.size(); ++i)
++        std::cout << (i ? "|" : "") << state[i];
++    std::cout << '\n';
++    for (const auto &line : lines) {
++        std::cout << "E_MEDIA_LINE " << name() << " tick=" << curTick() << " line=" << line.index
++                  << " ready=" << line.ready << " issued=" << line.issued << " received=" << line.received
++                  << " expired=" << line.expired << " eligible=" << line.eligibleSlots
++                  << " last_grant=" << line.lastGrant.value_or(0) << '\n';
++    }
++}
++}
+--- a/npu/stream_dma.hh
++++ b/npu/stream_dma.hh
+@@ -21,6 +21,7 @@
+     void init() override;
+     void start();
+     std::vector<uint64_t> snapshot() const;
++    void dumpOutputAudit() const;
+     void attachBudget() override { managed = true; }
+     std::optional<Tick> dmaDeadline() const override;
+     struct PendingMedia {
+--- a/npu/tile_npu.cc
++++ b/npu/tile_npu.cc
+@@ -1,5 +1,6 @@
+ #include "soc_final_npu/tile_npu.hh"
+ 
++#include <algorithm>
+ #include <cstring>
+ #include <fstream>
+ #include <iostream>
+@@ -66,7 +67,8 @@
+       requestor(params.system->getRequestorId(this)), stats(*this),
+       stepEvent([this] { step(); }, name() + ".step", false, Event::CPU_Tick_Pri),
+       computeEvent([this] { finishCompute(); }, name() + ".compute"),
+-      rowEvent([this] { finishRow(); }, name() + ".row")
++      rowEvent([this] { finishRow(); }, name() + ".row"),
++      nextRowMode(params.row_output)
+ {
+     fatal_if(!params.compute_cycles || !params.max_in_flight,
+              "TileNpu requires positive compute latency and DMA queue capacity");
+@@ -265,8 +267,97 @@
+ }
+ 
+ void
++TileNpu::enableOutputAudit()
++{
++    fatal_if(active || auditOutput, "Output audit must be enabled once before DMA starts");
++    auditOutput = true;
++    auditOutstanding.reserve(params().max_in_flight);
++}
++
++void
++TileNpu::beginOutputWindow(bool rowMode)
++{
++    fatal_if(!auditOutput || !active || auditRoi, "Output window requires an active audited NPU");
++    fatal_if(rowMode && params().compute_cycles != 256 && params().compute_cycles != 47,
++             "Row output requires a supported compute schedule");
++    dumpOutputAudit();
++    std::cout << "E_SWITCH " << name() << " tick=" << curTick()
++              << " from=" << nextRowMode << " to=" << rowMode << " next_tile=" << nextCompute << '\n';
++    // Ownership stays with the output buffer reserved when the tile began.
++    nextRowMode = rowMode;
++    auditRoi = true;
++}
++
++void
++TileNpu::dumpOutputAudit() const
++{
++    const char *edge = auditRoi ? "end" : "start";
++    const auto due = [](const Event &event) { return event.scheduled() ? event.when() : 0; };
++    panic_if(auditOutstanding.size() != inFlight, "Audited and actual in-flight counts differ");
++    std::cout << "E_NPU_SNAP " << name() << " edge=" << edge << " tick=" << curTick()
++              << " mode=" << nextRowMode << " next_compute=" << nextCompute << " next_fetch=" << nextFetch
++              << " completed=" << completed << " computing=" << (computing ? int(*computing) : -1)
++              << " step_due=" << due(stepEvent) << " compute_due=" << due(computeEvent) << " row_due=" << due(rowEvent)
++              << " odd_due=" << oddRelease.value_or(0) << " last_attempt=" << lastAttempt.value_or(0)
++              << " weight_issued=" << weight.issued << " weight_received=" << weight.received
++              << " weight_ready=" << weight.ready << " in_flight=" << inFlight << " retained=" << bool(blocked) << '\n';
++    for (unsigned i = 0; i < outputs.size(); ++i) {
++        const auto &x = inputs[i];
++        const auto &y = outputs[i];
++        std::cout << "E_NPU_SLOT " << name() << " edge=" << edge << " slot=" << i
++                  << " x=" << (x.tile ? std::to_string(*x.tile) : "-")
++                  << " x_issued=" << x.issued << " x_received=" << x.received << " x_ready=" << x.ready
++                  << " y=" << (y.tile ? std::to_string(*y.tile) : "-") << " y_row=" << y.rowMode
++                  << " y_roi=" << y.roiOrigin << " y_start=" << y.computeStartTick << " y_done=" << y.computeDoneTick
++                  << " y_ready=" << y.readyRows << " y_issued=" << y.issued << " y_received=" << y.received
++                  << " y_ready_tick=" << y.readyTick << " y_eligible_tick=" << y.firstEligible.value_or(0) << " row_ticks=";
++        for (unsigned row = 0; row < OutputLines; ++row)
++            std::cout << (row ? "|" : "") << y.rowReadyTicks[row];
++        std::cout << '\n';
++    }
++    const auto packet = [&](const Transfer &t, bool retained) {
++        std::cout << "E_NPU_PACKET " << name() << " edge=" << edge << " retained=" << retained
++                  << " kind=" << int(t.kind) << " slot=" << t.slot << " line=" << t.line
++                  << " grant=" << t.grantTick << " accept=" << t.acceptTick << " addr=" << t.auditAddr << '\n';
++    };
++    for (const auto *t : auditOutstanding)
++        packet(*t, false);
++    if (blocked)
++        packet(*static_cast<const Transfer *>(blocked->senderState), true);
++    if (!auditRoi)
++        return;
++    for (unsigned window = 0; window < outputAudit.size(); ++window) {
++        const auto &a = outputAudit[window];
++        std::cout << "E_NPU_COUNTS " << name() << " window=" << window
++                  << " b_starts=" << a.starts[0] << " r_starts=" << a.starts[1]
++                  << " b_finishes=" << a.finishes[0] << " r_finishes=" << a.finishes[1]
++                  << " ready=" << a.readyRows << " early_ready=" << a.earlyReady
++                  << " selected=" << a.selected << " responses=" << a.responses << " eligible=" << a.eligible
++                  << " candidates=" << a.candidates << " equal=" << a.equalTick
++                  << " wins=" << a.candidateWins << " equal_wins=" << a.equalWins
++                  << " early=" << a.early << " equal_selected=" << a.equalSelected << " lead_ps=" << a.earlyLead
++                  << " old_ready=" << a.oldReady << " old_selected=" << a.oldSelected
++                  << " old_responses=" << a.oldResponses << " old_completed=" << a.oldCompleted
++                  << " first_early=";
++        if (a.firstEarly) {
++            const auto &f = *a.firstEarly;
++            std::cout << f.tick << '|' << f.done << '|' << f.tile << '|' << f.line;
++        } else {
++            std::cout << '-';
++        }
++        std::cout << " first_roi_tile=" << (firstRoiTile ? std::to_string(*firstRoiTile) : "-")
++                  << " first_roi_start=" << firstRoiStart << '\n';
++    }
++}
++
++void
+ TileNpu::writeEvent(const char *label, unsigned slot, unsigned line) const
+ {
++    const auto &output = outputs[slot];
++    if (auditRoi && !output.roiOrigin) {
++        std::cout << "E_CARRY " << name() << " event=" << label << " tile=" << *output.tile
++                  << " row=" << line << " mode=" << output.rowMode << " tick=" << curTick() << '\n';
++    }
+     if (detailEnabled()) {
+         std::cout << "WRITE_DETAIL " << name() << ' ' << label
+                   << " tile=" << *outputs[slot].tile << " slot=" << slot << " line=" << line
+@@ -330,7 +421,19 @@
+     panic_if(input.tile != nextCompute, "Input tile order is inconsistent");
+     computing = nextCompute % inputs.size();
+     output.tile = nextCompute;
++    output.computeStartTick = curTick();
+     output.computeDoneTick = clockEdge(Cycles(params().compute_cycles));
++    output.rowMode = nextRowMode;
++    output.roiOrigin = auditRoi;
++    if (auditOutput) {
++        ++outputAudit[auditRoi].starts[output.rowMode];
++        if (auditRoi && !firstRoiTile) {
++            firstRoiTile = nextCompute;
++            firstRoiStart = curTick();
++            std::cout << "E_FIRST " << name() << " tile=" << nextCompute << " mode=" << output.rowMode
++                      << " tick=" << curTick() << " done=" << output.computeDoneTick << '\n';
++        }
++    }
+     if (detailEnabled() || params().phase4c_trace)
+         event("slot_reserved", nextCompute);
+     event("compute_start", nextCompute);
+@@ -338,7 +441,7 @@
+         oddRelease = clockEdge(Cycles(params().delay_x1_cycles));
+     ++nextCompute;
+     schedule(computeEvent, output.computeDoneTick);
+-    if (params().row_output)
++    if (output.rowMode)
+         schedule(rowEvent, curTick() + rowDelay(0));
+ }
+ 
+@@ -365,11 +468,17 @@
+         for (unsigned byte = 0; byte < sizeof(sum); ++byte)
+             output.data[offset + byte] = (bits >> (8 * byte)) & 0xff;
+     }
+-    if (params().row_output)
++    if (output.rowMode)
+         output.rowReadyTicks[row] = curTick();
+     ++output.readyRows;
+     ++stats.outputRowsReady;
+-    if (params().phase4c_trace)
++    if (auditOutput) {
++        auto &a = outputAudit[auditRoi];
++        ++a.readyRows;
++        a.earlyReady += curTick() < output.computeDoneTick;
++        a.oldReady += auditRoi && !output.roiOrigin;
++    }
++    if (params().phase4c_trace || (auditRoi && !output.roiOrigin))
+         writeEvent("ready", slot, row);
+ }
+ 
+@@ -379,7 +488,8 @@
+     const unsigned slot = *computing;
+     auto &output = outputs[slot];
+     const unsigned row = output.readyRows;
+-    panic_if(row >= OutputLines - 1, "The last row must be produced by the tile completion event");
++    panic_if(!output.rowMode || row >= OutputLines - 1,
++             "Only a row-mode tile may execute an intermediate row event");
+     materializeRow(slot, row);
+     if (output.readyRows < OutputLines - 1)
+         schedule(rowEvent, curTick() + rowDelay(row + 1) - rowDelay(row));
+@@ -392,11 +502,16 @@
+     const unsigned slot = *computing;
+     auto &input = inputs[slot];
+     auto &output = outputs[slot];
+-    panic_if(params().row_output && output.readyRows != OutputLines - 1, "A row-ready event was missed");
++    panic_if(output.rowMode && output.readyRows != OutputLines - 1, "A row-ready event was missed");
+     for (unsigned row = output.readyRows; row < Dim; ++row)
+         materializeRow(slot, row);
+     output.ready = true;
+     output.readyTick = curTick();
++    if (auditOutput) {
++        ++outputAudit[auditRoi].finishes[output.rowMode];
++        if (auditRoi && !output.roiOrigin)
++            writeEvent("compute_done", slot, OutputLines - 1);
++    }
+     event("compute_done", *input.tile);
+     if (detailEnabled())
+         event("output_ready", *input.tile);
+@@ -423,7 +538,7 @@
+     std::optional<unsigned> oldest;
+     for (unsigned slot = 0; slot < outputs.size(); ++slot) {
+         const auto &output = outputs[slot];
+-        const unsigned ready = params().row_output ? output.readyRows : (output.ready ? OutputLines : 0);
++        const unsigned ready = output.rowMode ? output.readyRows : (output.ready ? OutputLines : 0);
+         if (output.issued < ready &&
+             (!oldest || output.tile < outputs[*oldest].tile))
+             oldest = slot;
+@@ -464,9 +579,22 @@
+         line = output.issued++;
+         data = output.data.data();
+         ++stats.selectedWrites;
+-        const Tick ready = params().row_output ? output.rowReadyTicks[line] : output.readyTick;
++        const Tick ready = output.rowMode ? output.rowReadyTicks[line] : output.readyTick;
+         panic_if(ready > curTick(), "A write was selected before its row was ready");
+         stats.writeReadyToGrantTicks += curTick() - ready;
++        if (auditOutput) {
++            auto &a = outputAudit[auditRoi];
++            ++a.selected;
++            a.oldSelected += auditRoi && !output.roiOrigin;
++            a.equalSelected += computing == slot && curTick() == output.computeDoneTick;
++            if (curTick() < output.computeDoneTick) {
++                panic_if(!output.rowMode || computing != slot, "An early write must belong to the active row-mode tile");
++                ++a.early;
++                a.earlyLead += output.computeDoneTick - curTick();
++                if (!a.firstEarly)
++                    a.firstEarly = WriteWitness{curTick(), output.computeDoneTick, *output.tile, line};
++            }
++        }
+         if (curTick() < output.computeDoneTick) {
+             ++stats.earlyWriteSelections;
+             stats.earlyWriteLeadTicks += output.computeDoneTick - curTick();
+@@ -490,6 +618,8 @@
+         packet->setData(data + line * Line);
+     auto *transfer = new Transfer(kind, slot, line);
+     transfer->grantTick = curTick();
++    if (auditOutput)
++        transfer->auditAddr = packet->getAddr();
+     packet->pushSenderState(transfer);
+     ++stats.newRequests;
+     issue(packet);
+@@ -544,6 +674,20 @@
+     }
+     const unsigned slot = candidate->slot;
+     auto &output = outputs[slot];
++    if (auditOutput) {
++        auto &a = outputAudit[auditRoi];
++        ++a.eligible;
++        if (computing == slot) {
++            panic_if(curTick() > output.computeDoneTick, "An active output passed its compute completion tick");
++            if (curTick() < output.computeDoneTick) {
++                ++a.candidates;
++                a.candidateWins += selected;
++            } else {
++                ++a.equalTick;
++                a.equalWins += selected;
++            }
++        }
++    }
+     ++stats.writeEligibleSlots;
+     if (!output.firstEligible)
+         output.firstEligible = curTick();
+@@ -584,6 +728,10 @@
+     }
+     blocked = nullptr;
+     ++inFlight;
++    if (auditOutput) {
++        transfer->acceptTick = curTick();
++        auditOutstanding.push_back(transfer);
++    }
+     if (write) {
+         transfer->acceptTick = curTick();
+         stats.writeGrantToAcceptTicks += curTick() - transfer->grantTick;
+@@ -619,11 +767,21 @@
+     std::unique_ptr<Packet> response(packet);
+     std::unique_ptr<Transfer> transfer(static_cast<Transfer *>(packet->popSenderState()));
+     --inFlight;
++    if (auditOutput) {
++        const auto found = std::find(auditOutstanding.begin(), auditOutstanding.end(), transfer.get());
++        panic_if(found == auditOutstanding.end(), "Response did not match an audited transfer");
++        auditOutstanding.erase(found);
++    }
+     if (transfer->kind == Kind::Output) {
+         ++stats.writeResponses;
+         stats.writeAcceptToResponseTicks += curTick() - transfer->acceptTick;
+         writeEvent("response", transfer->slot, transfer->line);
+         auto &output = outputs[transfer->slot];
++        if (auditOutput) {
++            auto &a = outputAudit[auditRoi];
++            ++a.responses;
++            a.oldResponses += auditRoi && !output.roiOrigin;
++        }
+         if (++output.received == OutputLines) {
+             panic_if(output.issued != OutputLines || output.readyRows != OutputLines ||
+                      output.computeDoneTick > curTick() || computing == transfer->slot,
+@@ -631,6 +789,10 @@
+             event("write_done", *output.tile);
+             if (detailEnabled() || params().phase4c_trace)
+                 event("slot_release", *output.tile);
++            if (auditRoi && !output.roiOrigin) {
++                ++outputAudit[1].oldCompleted;
++                writeEvent("release", transfer->slot, transfer->line);
++            }
+             output = {};
+             ++completed;
+             ++stats.completedTiles;
+--- a/npu/tile_npu.hh
++++ b/npu/tile_npu.hh
+@@ -4,6 +4,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/statistics.hh"
+ #include "mem/port.hh"
+@@ -29,6 +30,9 @@
+     void setTraceWindow(Tick until);
+     void dumpDmaState() const;
+     void dumpPipelineState() const;
++    void enableOutputAudit();
++    void beginOutputWindow(bool rowMode);
++    void dumpOutputAudit() const;
+     void attachBudget() override;
+     std::optional<Tick> dmaDeadline() const override;
+     void observeDmaChoice(bool selected) override;
+@@ -64,6 +68,28 @@
+         std::array<Tick, OutputLines> rowReadyTicks{};
+         unsigned readyRows = 0;
+         Tick computeDoneTick = 0;
++        Tick computeStartTick = 0;
++        bool rowMode = false;
++        bool roiOrigin = false;
++    };
++
++    struct WriteWitness
++    {
++        Tick tick = 0, done = 0;
++        uint64_t tile = 0;
++        unsigned line = 0;
++    };
++
++    struct OutputAudit
++    {
++        uint64_t starts[2]{};
++        uint64_t finishes[2]{};
++        uint64_t readyRows = 0, earlyReady = 0, selected = 0, responses = 0;
++        uint64_t eligible = 0, candidates = 0, equalTick = 0;
++        uint64_t candidateWins = 0, equalWins = 0, early = 0, equalSelected = 0;
++        uint64_t oldReady = 0, oldSelected = 0, oldResponses = 0, oldCompleted = 0;
++        Tick earlyLead = 0;
++        std::optional<WriteWitness> firstEarly;
+     };
+ 
+     enum class Kind { Weight, Input, Output };
+@@ -84,6 +110,7 @@
+         unsigned line;
+         Tick grantTick = 0;
+         Tick acceptTick = 0;
++        Addr auditAddr = 0;
+     };
+ 
+     class DmaPort : public RequestPort
+@@ -167,6 +194,13 @@
+     unsigned inFlight = 0;
+     bool active = false;
+     bool managed = false;
++    bool nextRowMode = false;
++    bool auditOutput = false;
++    bool auditRoi = false;
++    std::array<OutputAudit, 2> outputAudit{};
++    std::vector<const Transfer *> auditOutstanding;
++    std::optional<uint64_t> firstRoiTile;
++    Tick firstRoiStart = 0;
+     Tick stateSince = 0;
+     std::optional<Tick> lastProgress;
+     Tick longestGap = 0;
+--- a/system_phase4c.py
++++ b/system_stage4e.py
+@@ -57,6 +57,8 @@
+                         help="Use static RT from device start through the warmup boundary")
+     parser.add_argument("--trace-warmup", action="store_true",
+                         help="Capture the warmup grant hash, boundary state and first ROI issue")
++    parser.add_argument("--phase4e-history", choices=("BB", "BR", "RB", "RR"),
++                        help="Lock output granularity at tile start, before and after warmup")
+     parser.add_argument("--row-output", action="store_true", help="Materialize rows with the 256 or 47 cycle row schedule")
+     parser.add_argument("--phase4c-dma-trace", action="store_true", help="Trace per-row and timing-port events in short tests")
+     parser.add_argument("--active-npus", choices=("both", "none", "0", "1"), default="both")
+@@ -87,6 +89,12 @@
+     cpu_count = args.cpu_count if args.cpu_count is not None else 1 + bool(args.binary_second)
+     npu_count = args.npu_count if args.npu_count is not None else 1 + bool(args.input_second)
+     stream_types = args.streams.split(",") if args.streams else []
++    if args.phase4e_history:
++        if (args.mode != "performance" or npu_count < 1 or not (npu_count > 1 or stream_types) or
++                args.active_npus != "both" or args.stagger_slices or args.unified_rt_warmup or args.row_output):
++            parser.error("4E requires active performance NPUs and their native warmup under a DMA budget")
++        args.row_output = args.phase4e_history[0] == "R"
++        args.trace_warmup = True
+     allowed = {"isp", "display", "paced-read", "paced-write"}
+     active_streams = stream_types if args.stream_active is None else args.stream_active.split(",")
+     if not set(stream_types) <= allowed or len(set(stream_types)) != len(stream_types) or not set(active_streams) <= set(stream_types):
+@@ -108,7 +116,8 @@
+         parser.error("Warmup controls require a running shared budget in performance mode")
+     effective_cycles = [args.compute_cycles_second if i % 2 and args.compute_cycles_second is not None
+                         else args.compute_cycles for i in range(npu_count)]
+-    if args.row_output and (not effective_cycles or any(c not in (256, 47) for c in effective_cycles)):
++    if (args.row_output or (args.phase4e_history and "R" in args.phase4e_history)) and (
++            not effective_cycles or any(c not in (256, 47) for c in effective_cycles)):
+         parser.error("Row output requires a 256 or 47 cycle NPU schedule")
+     if args.phase4c_dma_trace and not functional and args.roi_ticks > 500_000_000:
+         parser.error("Per-request tracing is only available for a short test")
+@@ -297,6 +306,8 @@
+         elif args.active_npus != "both":
+             indices = (int(args.active_npus),)
+         for index in indices:
++            if args.phase4e_history:
++                npus[index].enableOutputAudit()
+             if args.shared_pipeline:
+                 npus[index].startShared()
+             else:
+@@ -312,7 +323,12 @@
+         simulate_for(args.warmup_ticks)
+     if args.unified_rt_warmup or args.trace_warmup:
+         budget.beginRoi()
+-    if args.trace_warmup:
++    if args.phase4e_history:
++        for npu in npus:
++            npu.beginOutputWindow(args.phase4e_history[1] == "R")
++        for stream in streams:
++            stream.dumpOutputAudit()
++    if args.trace_warmup and not args.phase4e_history:
+         for npu in npus:
+             npu.dumpPipelineState()
+     if args.wait_stats:
+@@ -327,7 +343,7 @@
+     if args.mechanism_stats:
+         for npu in npus:
+             npu.dumpDmaState()
+-            if args.phase4c_dma_trace and not args.row_output:
++            if not args.row_output:
+                 npu.dumpPipelineState()
+     feedback = []
+     if args.feedback_baseline:
+@@ -388,11 +404,18 @@
+                 if index + 1 < args.roi_slices:
+                     budget.setPeriodCycles(next_period)
+                 period = next_period
++            if args.phase4e_history:
++                budget.dumpRoiAudit()
+         cause = "simulate() limit reached"
++    if args.phase4e_history:
++        for npu in npus:
++            npu.dumpOutputAudit()
++        for stream in streams:
++            stream.dumpOutputAudit()
+     if args.mechanism_stats:
+         for npu in npus:
+             npu.dumpDmaState()
+-            if args.phase4c_dma_trace and not args.row_output:
++            if not args.row_output:
+                 npu.dumpPipelineState()
+ 
+     info = {"mode": args.mode, "workbegin": workbegin,
+@@ -409,6 +432,8 @@
+     if args.unified_rt_warmup or args.trace_warmup or args.row_output or args.phase4c_dma_trace:
+         info.update(unified_rt_warmup=args.unified_rt_warmup, row_output=args.row_output,
+                     phase4c_dma_trace=args.phase4c_dma_trace, trace_warmup=args.trace_warmup)
++    if args.phase4e_history:
++        info["phase4e_history"] = args.phase4e_history
+     (out / "run.json").write_text(json.dumps(info, indent=2) + "\n")
+     if not (args.mechanism_trace or args.stream_trace_count or args.stream_loss_trace or
+             args.phase4c_dma_trace or args.trace_warmup):

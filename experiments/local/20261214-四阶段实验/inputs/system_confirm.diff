@@ -1,0 +1,33 @@
+--- FinalProject/system.py
++++ system_confirm.py
+@@ -49,6 +49,7 @@
+     parser.add_argument("--stagger-slices", type=int, default=0)
+     parser.add_argument("--feedback-baseline", type=Path)
+     parser.add_argument("--feedback-max-period", type=int, default=32)
++    parser.add_argument("--feedback-up-confirm", type=int, choices=(1, 2), default=1)
+     parser.add_argument("--replay-budget", type=Path)
+     parser.add_argument("--mechanism-stats", action="store_true")
+     parser.add_argument("--mechanism-trace", action="store_true")
+@@ -313,6 +314,7 @@
+                          (l1d_read_sample(baseline_stats, core) for core in core_names)]
+         previous = [(0, 0)] * cpu_count
+         period = args.budget_period
++        high_wait_streak = 0
+         feedback_stats = out / "stats.txt"
+         stats_offset = feedback_stats.stat().st_size
+ 
+@@ -349,10 +351,12 @@
+                 ratios = [(now[0] - prior[0]) / (now[1] - prior[1]) / baseline
+                           for now, prior, baseline in zip(current, previous, baseline_wait)]
+                 previous = current
++                max_wait = max(ratios)
++                high_wait_streak = high_wait_streak + 1 if max_wait > 1.12 else 0
+                 next_period = period
+-                if max(ratios) > 1.12:
++                if high_wait_streak >= args.feedback_up_confirm:
+                     next_period = min(period + 4, args.feedback_max_period)
+-                elif max(ratios) < 1.05:
++                elif max_wait < 1.05:
+                     next_period = max(period - 4, 8)
+                 feedback.append({"tick": end, "period_cycles": period,
+                                  "core_wait_ratios": ratios, "next_period_cycles": next_period})

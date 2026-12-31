@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>共享 DRAM 争用实验 · 结果与复核</title>
+<style>
+:root{--ink:#122c3c;--minor:#455e6c;--border:#d5e1e4;--green:#056b59;--blue:#24588e;--red:#a0312a;--paper:#fff;--tint:#eff7f5;--sky:#edf4fa;--beige:#fff1dc}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.58 "Microsoft YaHei","Noto Sans SC","PingFang SC",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1830px;margin:0 auto;padding:28px 3.1vw 30px}
+header,.between,.controls,nav,.actions,.selectrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.between{justify-content:space-between}
+header{align-items:flex-start}
+a{color:var(--blue);text-underline-offset:4px;text-decoration-thickness:1px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(24px,2.4vw,36px);letter-spacing:-.65px;line-height:1.35}
+h2{font-size:21px;font-weight:700}
+h3{font-size:16px}
+small,.muted,.fine{font-size:13px;color:var(--minor)}
+.kicker{font-size:13px;font-weight:700;color:var(--green);letter-spacing:1.2px;margin-bottom:5px}
+header .muted{margin-top:6px;font-size:14px}
+.actions{padding-top:17px}
+nav{gap:30px;border-bottom:1px solid var(--border);margin:20px 0 19px}
+button,select,input{font:inherit;color:var(--ink)}
+button,select{cursor:pointer;background:white;border:1px solid #bacbd2;border-radius:5px;padding:7px 12px}
+button:hover,select:hover{border-color:var(--green);color:var(--green)}
+a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #63a8dd;outline-offset:2px}
+nav button{padding:10px 2px 12px;border:0;border-bottom:3px solid transparent;border-radius:0;font-size:16px;color:var(--minor)}
+nav button[aria-pressed=true]{border-color:var(--green);color:var(--green);font-weight:bold}
+[hidden]{display:none!important}
+label{display:flex;gap:6px;align-items:center;font-size:14px}
+select{padding:7px 23px 7px 8px;max-width:100%}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
+input[type=range]{width:calc(100% - 65px);margin:5px 16px 10px 49px;accent-color:var(--green)}
+.controls{gap:9px 16px;margin:4px 0 12px}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#064e42;color:white}
+.summary{display:flex;gap:16px;align-items:center;flex-wrap:wrap;min-height:42px;font-size:14px;color:var(--minor)}
+#count{font-weight:bold;color:var(--ink)}
+.twocol{display:grid;grid-template-columns:minmax(0,1fr) 356px;gap:22px;align-items:start}
+.scroll{overflow:auto;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+#grid{max-height:735px}
+table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap;text-align:right;font-size:14px}
+th,td{padding:11px 10px;border-bottom:1px solid #e1eaed;vertical-align:middle}
+th{font-size:13px;text-align:right;font-weight:600;background:#f3f7f8;position:sticky;top:0;z-index:1}
+th button{border:0;background:none;margin:0;padding:2px 0;font:inherit;color:inherit}
+thead th:first-child,td:first-child,.left{text-align:left}
+tbody tr:last-child td{border-bottom:none}
+tbody tr[data-key]{cursor:pointer}
+tbody tr[data-key]:hover{background:#f5f9fa}
+tbody tr.selected{background:var(--tint)}
+tbody tr.selected td:first-child{box-shadow:inset 4px 0 0 var(--green)}
+td small{display:block;font-size:12px}
+.rowname{border:0;background:none;margin:0;padding:0 3px;color:var(--ink);font-weight:600;text-align:left;border-radius:0}
+.pass{color:var(--green)}
+.fail{color:var(--red);font-weight:bold}
+.lo{color:var(--red)}
+.info{border-left:1px solid var(--border);padding-left:21px;overflow-wrap:anywhere}
+.info p,.info section{margin-top:10px}
+.info section{border-top:1px solid var(--border);padding-top:12px}
+.info .id{font:13px/1.6 Consolas,monospace;color:var(--minor);padding:4px 0}
+.group{display:flex;justify-content:space-between;gap:7px;align-items:baseline}
+.meter{display:grid;grid-template-columns:63px minmax(60px,1fr) 71px;align-items:center;font-size:13px;gap:8px;padding-top:5px}
+.meter b{text-align:right}
+.bar{height:8px;background:#e9f0f1;position:relative}
+.bar i{height:100%;background:var(--blue);display:block}
+.bar::before{content:"";position:absolute;width:2px;height:14px;top:-3px;left:90%;background:#9a4c23}
+.note{padding:14px 0;color:var(--minor);font-size:14px}
+.filelinks{display:flex;gap:20px;flex-wrap:wrap}
+.devices{margin:8px 0 12px;font-size:14px}.devices summary{cursor:pointer;color:var(--green);font-weight:650;padding:5px 0}.devices .fine{line-height:1.65}
+.receipt code{font:12px/1.4 Consolas,monospace;display:block;overflow-wrap:anywhere;word-break:break-all}
+#lowMap{margin-top:10px}
+.cpuLane{display:grid;grid-template-columns:43px minmax(60px,1fr) 31px;gap:6px;align-items:center;font-size:13px;line-height:1.7}
+.cpuLane strong{text-align:right}
+.lane{position:relative;height:15px}
+.lane svg{display:block;width:100%;height:100%;background:#ecf2f6;cursor:crosshair}
+.lane i{position:absolute;pointer-events:none;width:2px;top:-2px;bottom:-2px;background:#0d334f}
+#ipcAudit .selectrow{gap:6px;margin:8px 0}
+#ipcAudit button{padding:5px 8px;font-size:13px}
+#ipcAudit .group{align-items:center}
+#ipcRead{line-height:1.65;min-height:48px}
+#ipcAudit input[type=range]{width:calc(100% - 86px);margin:12px 37px 0 49px}
+#ipcAudit label{display:block}
+#ipcAudit input[type=number]{width:66px;padding:3px 2px;border:1px solid #b7c7cc;border-radius:4px}
+#mem .group,#origins .group{font-size:13px;line-height:1.45}
+#origins .group{margin-top:6px}
+#obs{margin-top:14px}#obs .scroll{margin-top:7px}#obs h3{margin:16px 0 4px}
+#cursorLabel{font-size:20px;color:var(--ink);white-space:nowrap}
+#plot{width:100%;margin:12px 0 0;display:block;touch-action:pan-y}
+#plot text{font-family:inherit;fill:var(--minor);font-size:13px}
+#plot text.key{fill:var(--ink);font-size:14px;font-weight:bold}
+#trace{max-width:1330px;margin:auto}
+#pairs{max-width:1330px;margin:auto}
+#pairs .controls label{min-width:0;max-width:100%;flex-wrap:wrap}
+#pairs select{min-width:0;max-width:100%}
+#pairs .scroll{margin:9px 0}
+#pairs label select{font-size:14px}
+#pairs .demo{color:var(--green);background:var(--tint)}
+#compareStatus{padding:11px 14px;background:var(--sky);margin:12px 0 17px;line-height:1.8}
+#pairPlot{width:100%;display:block;margin:4px 0}
+#pairPlot text{font-family:inherit;font-size:13px;fill:var(--minor)}
+#pairExplain{max-width:90ch;line-height:1.75;margin-bottom:14px}
+.rt{color:var(--blue)}
+.gd{color:var(--green)}
+#trace .legend{display:flex;gap:24px;font-weight:bold}
+.tracecontrol{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:18px}
+.tracecontrol .selectrow{justify-content:flex-end}
+#event{padding:10px 16px;background:#eff5f8;margin:6px 0 18px;font-size:15px}
+.thinline{border-top:1px solid var(--border);margin-top:18px;padding-top:14px}
+#art{display:block;max-width:100%;max-height:89vh;margin:12px auto;object-fit:contain}
+footer{border-top:1px solid var(--border);font-size:13px;color:var(--minor);margin-top:28px;padding-top:16px}
+#method p{max-width:85ch;margin-top:6px;margin-bottom:12px}
+#method h3{margin-top:19px;color:var(--green)}
+@media(max-width:1300px){.twocol{grid-template-columns:minmax(0,1fr) 305px;gap:14px}.info{padding-left:12px}th,td{padding:10px 7px}main{padding-left:20px;padding-right:20px}}
+@media(max-width:1120px){.twocol{display:block}.info{border:0;border-top:2px solid var(--green);margin-top:16px;padding:15px 0;display:grid;grid-template-columns:1fr 1fr;gap:10px 24px}#grid{max-height:460px}.tracecontrol{display:block}.tracecontrol .selectrow{justify-content:flex-start;margin-top:10px}}
+@media(max-width:650px){main{padding:18px 13px}nav{gap:13px}nav button{font-size:14px}.actions{padding-top:5px}.info{display:block}#grid{max-height:370px}.selectrow button{font-size:13px}.controls{gap:8px;align-items:stretch}.controls label{max-width:100%}label select{min-width:0;font-size:14px}#trace .legend{font-size:13px}.tracecontrol .selectrow{gap:5px}h2{font-size:18px}.summary{gap:8px}.info .id{overflow-wrap:anywhere}}
+@media print{nav,.actions,.controls,button:not(.rowname){display:none}.twocol{display:block}.scroll{max-height:none!important;overflow:visible}table{font-size:10px}th,td{padding:4px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="kicker">MODERN SoC　/　gem5　·　Final Project</div><h1>共享 DRAM 争用实验</h1>
+<p class="muted">4 核 RISC-V CPU　·　2 台 NPU　·　ISP 与 Display　·　单通道 DDR3</p></div>
+<div class="actions"><a href="混合负载总表.csv" download>完整数据表</a><span class="muted">／</span><a href="README.md">实验报告</a></div></header>
+<nav aria-label="查看内容">
+<button data-page="study" aria-pressed="true">查实验数据</button>
+<button data-page="pairs" aria-pressed="false">同输入对照</button>
+<button data-page="trace" aria-pressed="false">逐段看反馈</button>
+<button data-page="graphs" aria-pressed="false">汇报图表</button>
+<button data-page="method" aria-pressed="false">读数与复核</button>
+</nav>
+<section id="study" class="page">
+<div class="controls">
+<label>实验批次<select id="stage"></select></label>
+<label>视频相位<select id="ph"></select></label>
+<label>仲裁<select id="pol"></select></label>
+<label>间隔来源<select id="ctl"></select></label>
+<label>刷新率 Hz<select id="fps"></select></label>
+<label>地址种子<select id="seed"></select></label>
+<label>计算周期<select id="cycles"></select></label>
+<label>结果就绪<select id="grain"></select></label>
+<label>流式 CPU<select id="cpu"></select></label>
+<label>预热<select id="warm"></select></label>
+<label><input type="checkbox" id="failures">仅看未达标</label>
+<button id="clear">清除筛选</button>
+<button class="primary" id="download">导出筛选结果</button>
+</div>
+<div class="summary"><span id="count" aria-live="polite"></span><span>点选行查看逐核和逐设备指标，点击数值列标题排序。</span></div>
+<div class="twocol"><div>
+<div id="grid" class="scroll"><table aria-label="混合负载结果"><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<p class="note" id="basis"></p>
+</div><aside class="info" id="detail" aria-label="选中条件的详细数据"></aside></div>
+</section>
+<section id="pairs" class="page" hidden>
+<div class="between"><h2>同一输入下的四种 DMA 间隔</h2>
+<div class="controls"><label>负载与仲裁<select id="pickGroup"></select></label><label>双段确认对比<select id="pickBase"><option value="0">单段确认</option><option value="2">固定 24</option><option value="3">固定 36</option></select></label></div></div>
+<p id="scenario" class="muted"></p>
+<div class="scroll"><table aria-label="相同硬件和工作负载的四个配对结果"><thead><tr><th>控制方式</th><th>发出机会</th><th>NPU 0</th><th>NPU 1</th><th>总块数</th><th>最长停顿 μs</th><th>最慢核 IPC</th><th>最差短段</th><th>低段 / 340</th><th>ISP / 显示丢行</th><th>验收</th></tr></thead><tbody id="pairRows"></tbody></table></div>
+<p id="compareStatus" aria-live="polite"></p>
+<div class="between"><h3>单段和双段确认如何改变发出间隔</h3><div><b class="rt">━ 单段 C1</b>　　 <b class="gd">┄ 双段 C2</b></div></div>
+<svg id="pairPlot" role="img" aria-label="两条独立闭环轨迹，每 100 微秒一个 DMA 间隔值，横轴为毫秒"></svg>
+<input id="pickStep" type="range" min="1" max="340" step="1" value="1" aria-label="选择对照段">
+<div class="between"><strong id="stepText"></strong><div class="selectrow"><button id="pairPrev">上一段</button><button id="pairNext">下一段</button><button id="pairFirst">首次不同决定</button><button id="pairEnd">最后一段</button></div></div>
+<div class="scroll"><table aria-label="两种反馈的本段决定"><thead><tr><th>控制方式</th><th>当前间隔</th><th>本段可发机会</th><th>等待比最大的核</th><th>控制信号</th><th>上段也超限</th><th>下段实际间隔</th><th>本段低于 90% 的核</th></tr></thead><tbody id="decisionRows"></tbody></table></div>
+<p id="pairExplain" aria-live="polite"></p>
+<div class="note">每个条件独立执行 gem5。两条轨迹改变间隔后，CPU 等待也可以随之分化。固定 24 和 36 从预热起就使用恒定间隔，不执行反馈。低段表示至少一颗核在 100 μs 内 IPC 保留率低于 90%。</div>
+<div class="filelinks"><a href="四种策略作图表.csv" download>下载四种策略作图表</a><a href="汇报取数指南.md">汇报取数指南</a><a href="data/s4s_all_modes.csv">20 组四模式对照</a><a href="data/s4s_pairs.csv">逐对差值与判定</a><a href="data/s4s_frontier.csv">各条件的非支配解</a></div>
+</section>
+<section id="trace" class="page" hidden>
+<div class="between">
+<div><h2>每 100 μs 的 CPU 等待、DMA 间隔与 NPU 进度</h2><p class="muted">原 CPU 布局，75 Hz，256 周期，单段反馈。等待比超过 1.12 请求放慢，低于 1.05 请求加快。</p></div>
+<label>视频相位<select id="phase"><option value="half">半行</option><option value="original">原相位</option></select></label>
+</div>
+<div class="between thinline"><div class="legend"><span class="rt">━　RT　视频优先</span><span class="gd">┄　G　余量与联合检查</span></div>
+<span class="fine">选择任意一段，查看决定与下一段实际间隔</span></div>
+<svg id="plot" role="img" aria-label="RT 和 G 的发出周期与两台 NPU 累计完成量"></svg>
+<input type="range" min="1" max="340" step="1" id="segment" value="177" aria-label="采样段">
+<div class="tracecontrol"><strong id="cursorLabel"></strong><div class="selectrow">
+<button id="prev">上一段</button><button id="next">下一段</button><button id="first">首次不同决定</button><button id="middle">17 ms</button><button id="turn">17.3 ms</button><button id="end">34 ms</button>
+</div></div>
+<div class="scroll" style="margin-top:12px"><table aria-label="该段的控制信号与完成量"><thead><tr><th>仲裁</th><th>CPU 0</th><th>CPU 1</th><th>CPU 2</th><th>CPU 3</th><th>当前 → 下段周期</th><th>可发机会</th><th>ISP / 显示请求</th><th>NPU 0 / 1 块</th><th>累计块</th></tr></thead><tbody id="sliceRows"></tbody></table></div>
+<div id="event" aria-live="polite"></div>
+<section id="obs" hidden>
+<h3>同一段的 CPU 进度与内存控制器</h3>
+<p class="fine">每核 IPC 与同段单独运行时相比，低于 90% 的值标红。带宽和读排队时间来自同一个 DRAM 控制器，包含所有请求源。</p>
+<div class="scroll"><table aria-label="本段各核 IPC 保留率和总内存流量"><thead><tr><th>仲裁</th><th>CPU 0</th><th>CPU 1</th><th>CPU 2</th><th>CPU 3</th><th>等待比最大核</th><th>IPC 保留率最低核</th><th>读写合计 GB/s</th><th>平均读排队 ns</th></tr></thead><tbody id="observedRows"></tbody></table></div>
+<p class="fine">同段的最大等待比决定下一段 DMA 间隔。IPC 保留率只用于评价，两个指标可能由不同的核主导。</p>
+<div class="filelinks"><a href="data/dram_core_100us.csv">逐核保持率</a><a href="data/dram_steps.csv">逐段控制器数据</a></div>
+</section>
+<div class="filelinks"><a href="data/s2_timeline.csv">四核等待与设备进度表</a><a href="data/s2_differences.csv">逐段累计差值</a><a href="02-CPU程序与反馈.md">角色交换实验记录</a><a href="02C-长停顿与剩余机会.md">长停顿的定位</a></div>
+</section>
+<section class="page" id="graphs" hidden>
+<div class="between"><label>图表<select id="chart"></select></label><div class="filelinks"><a id="svg" download>矢量图 SVG</a><a id="png" download>高清图 PNG</a></div></div><img id="art" alt="实验数据图">
+</section>
+<section class="page" id="method" hidden>
+<h2>门槛、计数与可重复性</h2>
+<h3>先看是否合规</h3><p>混跑的每个 CPU 核，全窗 IPC 除以其配对 CPU-only 的 IPC 必须达到 90%。同时，ISP 溢出与 Display 欠载都必须为 0 行。表中的短段数统计任一核低于 90% 的 100 μs 段，独立于全窗验收。视频损失按行统计。</p>
+<h3>再看各自代价</h3><p>两台 NPU 分别按收齐全部写响应计块。最长停顿取两台中较长的无完成间隔，含窗口两端。比较不同计量时长时，请使用每毫秒完成量。只有双方达标才计算百分比收益。试验条目包含回放、原样复现和有共同前缀的长短测量，不能把它们当成独立样本。</p>
+<h3>区分仲裁与间隔</h3><p>RT 优先服务视频。S 按时间余量选源。G 在 S 上检查两路视频剩余请求能否赶上截止时刻。G + RR 在 G 选中 NPU 后，在合格的 NPU 之间轮转。单段与双段确认决定 CPU 过载信号持续多久才放慢，固定 24 或 36 指 DMA 新发出机会相隔的周期数。回放使用其他闭环实验留下的间隔序列。</p>
+<h3>查找原始数据</h3><p>本地表中的批次号与用例名可回到台式机 FinalProject 的 runs 目录。先读各批次的清单与报告，找到有效 attempt。失败进程只记录在尝试清单中。当前页完全离线，仅显示已成功完成的混跑结果，包括未通过性能或视频门槛的条件。</p>
+<div class="filelinks"><a href="00-实验设计与事前判据.md">事前设计</a><a href="inputs/pc_batches.csv">台式机批次索引</a><a href="04C-建模假设和逐行时序.md">NPU 模型与时序</a><a href="data/s4c_functional.csv">单台功能输出</a></div>
+<div class="filelinks"><a href="实验过程与归档.md">实际执行与归档</a><a href="验收未通过的七次混跑.md">七次未达标的原因</a><a href="04E-拆开预热与计量.md">预热和计量对照</a><a href="02D-内存控制器和逐核进度.md">控制器与逐核进度</a><a href="02E-同一百微秒的内存访问.md">100 μs 访问明细</a><a href="02F-精确阈值复核.md">90% 边界</a><a href="数据说明.md">数据字典</a></div>
+</section>
+<footer>IPC 保留率以同条件的逐核 CPU-only 为基准。所有延迟来自 gem5 模拟时间，未做硅片校准。</footer>
+</main>
+<script>
+'use strict';
+const source=__DATA__, header=__HEADERS__, series=__TRACKS__, gallery=__GALLERY__, groups=__GROUPS__;
+const flows=__FLOW__, observations=__DETAILS__, jobs=__JOBS__, reports=__REPORTS__;
+const controller=__MEMORY__;
+const thresholds=__MASKS__;
+const [rejected,switches]=__CHECKS__;
+const by=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:3});
+const pct=n=>(100*n).toFixed(2)+'%';
+const escapeText=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const signed=n=>(n>0?'+':'')+fmt(n);
+const keys=['stage','ph','pol','ctl','fps','seed','cycles','grain','cpu','warm'];
+const ids=['gr','ph','pol','ctl','total','gap','ipc','low_slices','lost','ok','rate'];
+const titles=['测量条件','相位','仲裁','间隔来源','总块数','最长停顿 μs','最慢核 IPC','低于 90%','ISP / 显示丢行','验收','块/ms'];
+let selected=0,filtered=[],sort='',asc=false;
+source.forEach((r,i)=>{r.index=i;r.lost=r.isp_loss+r.display_loss;r.gr=r.fps})
+function options(el,entries,current){
+ el.replaceChildren();
+ entries.forEach(([k,label])=>el.add(new Option(label,k)));
+ if(Array.from(el.options).some(o=>o.value===current))el.value=current;
+}
+function defineFilters(){
+ let a=source.filter(r=>by('stage').value===''||r.stage===by('stage').value);
+ for(const k of keys.slice(1)){
+   const uniq=[...new Set(a.map(r=>r[k]))];
+   if(typeof uniq[0]==='number')uniq.sort((x,y)=>x-y);
+   by(k).parentElement.hidden=uniq.length<2;
+   options(by(k),[['','全部'],...uniq.map(v=>[v,v])],'');
+ }
+}
+options(by('stage'),[['','全部批次'],...new Map(source.map(r=>[r.stage,r.stage+'　'+r.title])).entries()],'3');
+defineFilters();
+function showPage(page){
+ document.querySelectorAll('.page').forEach(n=>{n.hidden=n.id!==page});
+ document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n.dataset.page===page)));
+ if(page==='trace')plot();
+ if(page==='pairs')drawCompare();
+ if(page==='graphs')showArt();
+}
+document.querySelectorAll('nav button').forEach(n=>n.onclick=()=>showPage(n.dataset.page));
+function describe(r){
+ const layout=r.cpu==='1、3'?'原布局':'交换布局';
+ let tag=r.stage==='1B'?r.warm:r.stage==='4C'?r.grain:r.stage==='2'?layout:r.scope;
+ if(r.seed!==0) tag+=' · 种子 '+r.seed;
+ return escapeText(tag)
+}
+function fillHeader(){
+ by('head').innerHTML='<tr>'+ids.map((k,i)=>'<th aria-sort="'+(sort===k?(asc?'ascending':'descending'):'none')+'"><button data-col="'+k+'">'+titles[i]+(sort===k?(asc?' ↑':' ↓'):'')+'</button></th>').join('')+'</tr>';
+ by('head').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  asc=sort===b.dataset.col?!asc:false;sort=b.dataset.col;refresh(true);
+  by('head').querySelector('button[data-col="'+sort+'"]').focus({preventScroll:true})
+ })
+}
+function lowEpisodes(r,entry){
+ if(!entry)return '';
+ const n=entry.bits.length, matrix=Array.from(entry.bits,c=>parseInt(c,16));
+ const measured=(j,k)=>Boolean(matrix[j]&(1<<k));
+ const rows=[0,1,2,3].map(k=>{
+   let d='';
+   for(let j=0;j<n;j++)if(measured(j,k))d+='M'+j+' 0h1v1h-1z';
+   return '<div class="cpuLane"><span>CPU '+k+'</span><div class="lane"><svg viewBox="0 0 '+n+' 1" preserveAspectRatio="none" role="img" aria-label="CPU '+k+' 共 '+entry.num[k]+' 个低段"><path fill="#a13a27" d="'+d+'"/></svg><i></i></div><strong>'+entry.num[k]+'</strong></div>'
+ }).join('');
+ return '<details class="devices" id="ipcAudit"><summary>逐段查看哪颗核低于 90%</summary>'+
+   '<p class="fine">每一格代表 100 μs。红色表示低于门槛，右侧为各核低段数。点击时间条或移动滑块选段。</p>'+
+   '<div id="lowMap">'+rows+'</div><input aria-label="要查看的 100 微秒段" id="ipcIndex" type="range" min="1" max="'+n+'" value="1">'+
+   '<div class="group"><label>第 <input id="ipcJump" type="number" min="1" max="'+n+'" value="1"> 段</label><span class="fine">共 '+n+' 段</span></div>'+
+   '<p id="ipcRead" aria-live="polite"></p><div class="selectrow">'+
+   (r.low_slices?'<button id="jumpLow">下一个低段</button>':'')+(entry.fixes.length?'<button id="jumpFix">定位舍入修正</button>':'')+
+   '<button id="saveLow">导出逐段表</button></div>'+
+   '<p class="fine">最长连续低段为 '+entry.streak+' 段，若要求同一核连续低于门槛则为 '+entry.one+' 段。精确等于 90% 的核段有 '+entry.ties+' 个，其中 '+entry.fixes.length+' 个在旧表中被误判。</p>'+
+   '<a href="02F-精确阈值复核.md">阈值复核方法</a></details>';
+}
+function hookLow(r,entry){
+ if(!entry)return;
+ const {bits,fixes}=entry, n=bits.length, bar=by('ipcIndex'), jump=by('ipcJump');
+ const coreList=m=>[0,1,2,3].filter(k=>m&(1<<k));
+ function see(num){
+  const s=Math.max(1,Math.min(n,Math.round(Number(num)||1))), index=s-1;
+  bar.value=String(s);jump.value=String(s);
+  const low=coreList(parseInt(bits[index],16)), edits=fixes.filter(a=>a[0]===s);
+  const time=(index/10).toFixed(1)+'–'+(s/10).toFixed(1)+' ms';
+  const note=edits.map(([_,k,a,b])=>'CPU '+k+' 的 '+fmt(a)+' / '+fmt(b)+' 恰好是 90%，已从低段排除。').join(' ');
+  by('ipcRead').innerHTML='<b>'+time+'</b><br>'+(low.length?'低于 90% 的核为 CPU '+low.join('、'):'四核均达到 90%')+(note?'<br><span class="gd">'+note+'</span>':'');
+  document.querySelectorAll('.lane i').forEach(a=>a.style.left='calc('+((index+.5)*100/n)+'% - 1px)');
+ }
+ for(const t of document.querySelectorAll('.lane svg'))t.onclick=e=>{
+    const b=t.getBoundingClientRect();see(1+Math.floor(n*(e.clientX-b.left)/b.width))
+ };
+ bar.oninput=()=>see(bar.value);jump.onchange=()=>see(jump.value);
+ jump.onkeydown=e=>{if(e.key==='Enter')see(jump.value)};
+ const go=pred=>{for(let d=1;d<=n;d++){let j=(Number(bar.value)-1+d)%n;if(pred(j)){see(j+1);break}}};
+ if(by('jumpLow'))by('jumpLow').onclick=()=>go(i=>bits[i]!=='0');
+ if(by('jumpFix'))by('jumpFix').onclick=()=>go(i=>fixes.some(x=>x[0]===i+1));
+ by('saveLow').onclick=()=>{
+   const labels=['批次','用例','段号','起点 μs','终点 μs','CPU0 低于90%','CPU1 低于90%','CPU2 低于90%','CPU3 低于90%','低核数','至少一核','旧口径低核数','更正的核'];
+   const data=Array.from(bits,(c,i)=>{
+     const mask=parseInt(c,16), v=coreList(mask),changes=fixes.filter(x=>x[0]===i+1);
+     return [r.stage,r.case,i+1,100*i,100*(i+1),...[0,1,2,3].map(k=>Number(v.includes(k))),v.length,Number(!!mask),v.length+changes.length,changes.map(x=>'CPU'+x[1]).join('|')];
+   });
+   const out='\uFEFF'+[labels,...data].map(rec=>rec.map(t=>'"'+String(t).replaceAll('"','""')+'"').join(',')).join('\r\n')+'\r\n';
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([out],{type:'text/csv;charset=utf-8'}));a.download=r.stage+'-'+r.case+'-逐核低段.csv';
+   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+ };
+ see(1)
+}
+function originRows(m,row){
+ if(!m?.readers)return '';
+ const bytes=v=>fmt(v/1e6);
+ return '<details class="devices" id="origins"><summary>按来源核对 DRAM 流量</summary>'+
+    '<p class="fine">每核给出读流量（MB）和 L1D 读缺失平均等待（ns）。以下为同窗全段统计。</p>'+
+    m.waits.map((w,i)=>row('CPU '+i,bytes(m.readers[i])+' MB · '+fmt(w)+' ns')).join('')+
+    row('共享缓存写回',bytes(m.writers[0])+' MB')+row('NPU 0 读 / 写',bytes(m.readers[4])+' / '+bytes(m.writers[1])+' MB')+
+    row('NPU 1 读 / 写',bytes(m.readers[5])+' / '+bytes(m.writers[2])+' MB')+row('显示读 / ISP 写',bytes(m.readers[6])+' / '+bytes(m.writers[3])+' MB')+
+    row('控制器写拒收',fmt(m.retry)+' 次')+row('读 / 写待安排净增',m.pending.map(signed).join(' / ')+' 笔')+
+    '<p class="fine">流量取已安排的有效字节，1 MB 为 10⁶ B。共享写回无法归到单核。待安排净增为负表示队列中旧请求减少。</p>'+
+    '<a href="data/dram_owner_ledger.csv">逐来源账目</a>　<a href="data/dram_queue_bounds.csv">队列边界</a></details>';
+}
+function details(){
+ const r=source[selected];
+ if(!r){by('detail').innerHTML='<p>当前筛选下没有记录。</p>';return}
+ const val=(name,v)=>'<div class="group"><span>'+escapeText(name)+'</span><strong>'+escapeText(v)+'</strong></div>';
+ let bars=[0,1,2,3].map(i=>{
+   const n=r['cpu'+i+'_ratio'];
+   return '<div class="meter"><span>CPU '+i+'</span><div class="bar"><i style="width:'+Math.min(n*100,100)+'%"></i></div><b class="'+(n<.9?'fail':'')+'">'+pct(n)+'</b></div>'
+ }).join('');
+ const row=(label,x)=>'<p class="group"><span>'+label+'</span><b>'+escapeText(x)+'</b></p>';
+ const counts=flows[selected];
+ let reason='';
+ if(rejected[selected]){
+   const [j,v,q,n]=rejected[selected];
+   reason='<details class="devices" id="lossReason" open><summary>同条件下的达标对照</summary><p class="fine">批次 '+source[j].stage+'　'+escapeText(source[j].case)+'</p>'+
+     row('相差的发出机会',signed(q))+row('视频获准请求差',signed(v))+row('NPU 合计块数差',signed(n))+
+     '<p class="fine">差额均用当前未达标用例减去对照。视频失约，不能计作合规收益。</p><a href="验收未通过的七次混跑.md">查看七次失约记录</a></details>';
+ }
+ if(switches[selected]){
+   const [label,i,j,k,h,w,q,step]=switches[selected];
+   const names=m=>m==='B'?'整块':'按行';
+   const delta=source[k].total-source[i].total;
+   reason='<details class="devices" id="warmEffect" open><summary>分开预热与计量</summary>'+
+     '<p class="fine">'+label+'　预热中开始的块按'+names(label[0])+'就绪，计量中开始的块按'+names(label[1])+'就绪。已开始的块保持旧规则。</p>'+
+     row('预热 / 计量提前写',w+' / '+q+' 笔')+row('整块预热，BB / BR',fmt(source[i].total)+' / '+fmt(source[j].total))+
+     row('按行预热，RB / RR',fmt(source[k].total)+' / '+fmt(source[h].total))+
+     row('只变预热，RB − BB',signed(delta)+' 块')+
+     '<p class="fine">B 表示整块，R 表示按行。改变预热后，第 '+step+' 段开始发出间隔不同。只改计量时两组总块数差都为零。</p>'+
+     '<a href="data/switch_decisions.csv">查看第一次不同的决定</a></details>';
+ }
+ let equation='';
+ if(counts){
+  const [n0,n1,isp,display,delta]=counts;
+  equation='<details class="devices" id="ledger"><summary>核对四路 DMA 新请求</summary>'+
+   row('NPU 0 / 1',fmt(n0)+' / '+fmt(n1))+row('ISP / 显示',fmt(isp)+' / '+fmt(display))+
+   row('未完成块的请求净变化',signed(delta))+
+   '<p class="fine">发出机会 = 空闲 + 两路视频请求 + 每块 20 笔 × 完成块 + 未完成请求净变化</p>'+
+   '<p class="fine">'+fmt(r.slots)+' = '+fmt(r.idle)+' + '+fmt(isp+display)+' + 20 × '+fmt(r.total)+' '+(delta<0?'− ':'+ ')+fmt(Math.abs(delta))+'</p>'+
+   '<p class="fine">请求按首次获准计数。CPU 的缓存访问和被拒后重试的请求不占新机会。</p><a href="data/control_flow.csv">完整核算表</a></details>';
+ }
+ let insight='';
+ const mem=controller[selected];
+ if(mem){
+   insight='<details id="mem" class="devices"><summary>核对逐核低段与 DRAM 服务</summary>'+
+     row('核 0 / 1 低段',mem.low[0]+' / '+mem.low[1])+row('核 2 / 3 低段',mem.low[2]+' / '+mem.low[3])+
+     row('任一核连续低段最长',mem.streak+' 段')+row('同一核连续低段最长',mem.one+' 段')+
+     '<p class="fine">每段 100 μs。连续低段的主导核可以发生变化。</p>'+
+     row('DRAM 读 / 写 GB/s',fmt(mem.read_GBps)+' / '+fmt(mem.write_GBps))+
+     (mem.queue_ns==null?'':row('平均读排队',fmt(mem.queue_ns)+' ns'))+
+     (mem.read_hit==null||mem.write_hit==null?'':row('读 / 写行命中率',pct(mem.read_hit)+' / '+pct(mem.write_hit)))+
+     '<p class="fine">控制器读写计数汇合各设备的访问。每秒 10⁹ 字节为 1 GB/s。</p><a href="data/dram_by_case.csv">控制器统计</a>　<a href="data/dram_low_by_core.csv">逐核低段表</a></details>';
+ }
+ const doc=reports[r.stage]?'<a href="'+reports[r.stage]+'">读本组报告</a>':'';
+ const evidence=jobs[selected];
+ let receipt='';
+ if(evidence){
+   const [attempt,started,ended,bytes,hash,command,exit]=evidence.map(v=>escapeText(String(v)));
+   receipt='<details id="proof" class="devices receipt"><summary>核对台式机进程</summary><p class="fine">'+attempt+'　·　退出码 '+exit+'<br>启动 '+started+'<br>结束 '+ended+'</p>'+
+           '<p class="fine">stats.txt　'+fmt(Number(bytes))+' 字节<br>文件 SHA-256</p><code>'+hash+'</code>'+
+           '<p class="fine">命令 SHA-256</p><code>'+command+'</code><a href="data/pc_run_map.csv">查看逐项运行索引</a></details>';
+ }else if(r.origin==='历史复用'){
+   receipt='<p class="fine">此条复用历史闭环，未在本批次重新启动。<a href="data/pc_historical.csv">查历史原件摘要</a></p>';
+ }
+ const basis=r.evidence?'<details id="basisFiles" class="devices receipt"><summary>核对四颗 CPU 的指令数与原件</summary>'+
+   '<p class="fine">同一颗核的两次计量均为 '+r.ms+' ms。每核混跑提交指令数除以单跑提交指令数，即该核全窗 IPC 保留率。</p>'+
+   [0,1,2,3].map(i=>row('核 '+i,fmt(r['mixInst'+i])+' / '+fmt(r['baseInst'+i])+' = '+pct(r['cpu'+i+'_ratio']))).join('')+
+   '<p class="fine">台式机精简包内目录</p>'+row('混跑',r.evidence)+row('CPU 单跑',r.baseline_evidence)+
+   '<p class="fine">以下路径从台式机 FinalProject 目录开始。完整 stats.txt 在原址。</p><b>混跑</b><code>'+escapeText(r.run)+'</code>'+
+   '<b>CPU 单跑</b><code>'+escapeText(r.baseline_run)+'</code>'+
+   '<p class="filelinks"><a href="data/pc_case_files.csv">查路径和两组摘要</a><a href="实验过程与归档.md">查归档位置</a></p></details>':'';
+ by('detail').innerHTML='<div><div class="between"><h2>选中条件</h2><strong class="'+(r.ok==='通过'?'pass':'fail')+'">'+r.ok+'</strong></div>'+
+ '<div class="id">'+escapeText(r.case)+'</div><div>'+escapeText(r.title)+'　·　'+escapeText(r.origin)+'</div><p>'+r.fps+' Hz，'+r.ph+'，每块 '+r.cycles+' 周期，'+r.grain+'就绪。'+r.pol+' 仲裁，'+r.ctl+'，'+r.warm+'预热。</p>'+
+ '<p class="muted">地址种子 '+r.seed+'　·　流式核 '+r.cpu+'　·　'+r.ms+' ms</p></div>'+
+ '<section><div class="group"><h3>逐核 IPC 保留率</h3><span class="fine">竖线为 90%</span></div>'+bars+
+ row('最差 100 μs 单核',pct(r.worst_slice_ipc))+val('至少一核低于 90%',r.low_slices+' / '+(r.ms*10)+' 段')+val('累计受影响核段',r.low_core_slices+' / '+(r.ms*40))+lowEpisodes(r,thresholds[selected])+'</section>'+ 
+ '<section><h3>NPU 完成块与最长停顿</h3>'+row('NPU 0',fmt(r.n0)+' 块 · '+r.gap0.toFixed(3)+' μs')+val('NPU 1',fmt(r.n1)+' 块 · '+r.gap1.toFixed(3)+' μs')+
+ val('合计吞吐',fmt(r.rate)+' 块/ms')+'</section>'+
+ '<section>'+val('ISP 溢出 / 显示欠载',r.isp_loss+' / '+r.display_loss+' 行')+val('可发机会',fmt(r.slots))+val('实际授予',fmt(r.grants))+val('未授予',fmt(r.idle))+val('联合检查改判',fmt(r.guard_overrides))+
+ reason+basis+equation+insight+originRows(mem,row)+receipt+'<p class="filelinks"><a href="'+r.source+'">查看该批次 CSV</a>'+doc+'</p></section>';
+ hookLow(r,thresholds[selected]);
+}
+function refresh(keep=false){
+ filtered=source.filter(r=>keys.every(k=>by(k).value===''||by(k).value===String(r[k]))&&(!by('failures').checked||r.ok==='未通过'));
+ if(sort) filtered.sort((a,b)=>((typeof a[sort]==='number'?a[sort]-b[sort]:a[sort].localeCompare(b[sort],'zh-CN'))*(asc?1:-1))||a.index-b.index);
+ if(!keep||!filtered.find(r=>r.index===selected))selected=filtered[0]?.index??-1;
+ fillHeader();
+ by('count').textContent=filtered.length+' 条记录，'+filtered.filter(r=>r.ok==='通过').length+' 条达标，'+filtered.filter(r=>r.ok==='未通过').length+' 条未达标';
+ by('download').disabled=!filtered.length;
+ by('body').innerHTML=filtered.map(r=>'<tr data-key="'+r.index+'" class="'+(r.index===selected?'selected':'')+'">'+
+ '<td><button class="rowname" aria-pressed="'+(r.index===selected)+'">'+r.stage+' · '+r.fps+' Hz · '+r.cycles+' 周期<small>'+describe(r)+'</small></button></td>'+
+ '<td>'+r.ph+'</td><td>'+r.pol+'</td><td>'+r.ctl+'</td><td><b>'+fmt(r.total)+'</b></td><td>'+r.gap.toFixed(3)+'</td>'+
+ '<td>'+pct(r.ipc)+'</td><td>'+r.low_slices+'</td><td>'+r.isp_loss+' / '+r.display_loss+'</td><td class="'+(r.ok==='通过'?'pass':'fail')+'">'+r.ok+'</td><td>'+fmt(r.rate)+'</td></tr>').join('');
+ if(!filtered.length)by('body').innerHTML='<tr><td colspan="'+ids.length+'">没有匹配的记录。可更换批次或清除筛选。</td></tr>';
+ by('grid').scrollTop=0;
+ by('basis').textContent='最长间隔含两端。低于 90% 一栏统计至少一核低于门槛的 100 μs 段数，34 ms 共 340 段，68 ms 共 680 段。不同窗口比较请看每毫秒完成量。';
+ details();
+}
+by('body').onclick=ev=>{
+ const row=ev.target.closest('tr[data-key]');if(!row)return;
+ selected=Number(row.dataset.key);
+ by('body').querySelectorAll('tr').forEach(n=>{const active=n===row;n.classList.toggle('selected',active);n.querySelector('button').setAttribute('aria-pressed',String(active))});
+ details();
+ if(window.innerWidth<850)by('detail').scrollIntoView({block:'start'})
+};
+keys.concat(['failures']).forEach(k=>by(k).onchange=()=>{if(k==='stage')defineFilters();refresh()});
+by('clear').onclick=()=>{by('stage').value='';by('failures').checked=false;sort='';defineFilters();refresh()};
+by('download').onclick=()=>{
+ const columns=Object.keys(header), cell=v=>'"'+String(v).replaceAll('"','""')+'"';
+ const text='\uFEFF'+[columns.map(k=>cell(header[k])).join(','),...filtered.map(r=>columns.map(k=>cell(r[k])).join(','))].join('\r\n')+'\r\n';
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));link.download='共享DRAM-筛选结果-'+filtered.length+'条.csv';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),3000)
+};
+refresh();
+function showArt(){
+ const name=by('chart').value,path='图表/'+name;
+ by('svg').href=path+'.svg';by('png').href=path+'.png';by('art').src=path+'.svg';by('art').alt=name
+}
+options(by('chart'),gallery.map(x=>[x,x.replace('-','　')]),gallery[0]);
+by('chart').onchange=showArt;
+function drawText(x,y,v,pos='start',k=''){
+ return '<text x="'+x+'" y="'+y+'" text-anchor="'+pos+'" class="'+k+'">'+escapeText(v)+'</text>'
+}
+function plot(){
+ if(by('trace').hidden)return;
+ const p=by('phase').value, rows=[series[p+'_RT'],series[p+'_G']], w=Math.max(285,Math.round(by('plot').getBoundingClientRect().width)),h=365;
+ const n=Number(by('segment').value),l=57,rr=w-24,width=rr-l;
+ const x=i=>l+i*width/340, yP=v=>151-(v-16)*113/56,yB=v=>320-v*121/20000;
+ const marker=(x1,y1,x2,y2,c='#d2e0e4',sw=1)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+c+'" stroke-width="'+sw+'"/>';
+ const path=(points,c,d)=>'<polyline points="'+points+'" stroke="'+c+'" stroke-width="2.8" fill="none" stroke-linejoin="round" '+(d?'stroke-dasharray="7 3"':'')+'/>';
+ let svg=drawText(l,23,'本段 DMA 间隔（周期）','start','key')+drawText(l,185,'两台 NPU 累计完成（块）','start','key');
+ for(const i of (w<620?[0,85,170,255,340]:[0,50,100,150,170,200,250,300,340])){
+   svg+=marker(x(i),36,x(i),151)+marker(x(i),199,x(i),320)+drawText(x(i),344,i/10,'middle')
+ }
+ svg+=drawText(rr,363,'毫秒','end');
+ for(const z of [16,24,40,56,68])svg+=marker(l,yP(z),rr,yP(z))+drawText(l-10,yP(z)+4,z,'end');
+ for(const z of [0,5000,10000,15000,20000])svg+=marker(l,yB(z),rr,yB(z))+drawText(l-10,yB(z)+4,fmt(z),'end');
+ const at=x(n);const colors=['#24588e','#06735c'];
+ rows.forEach((run,i)=>{
+    const color=colors[i];
+    let a='',b=l+',320 ';
+    run.forEach((r,j)=>{a+=x(j)+','+yP(r[4])+' '+x(j+1)+','+yP(r[4])+' ';b+=x(j+1)+','+yB(r[11])+' '});
+    svg+=path(a,color,i)+path(b,color,i);
+ });
+ svg+=marker(at,34,at,151,'#804a06',1.6)+marker(at,197,at,320,'#804a06',1.6);
+ rows.forEach((run,i)=>{
+    const r=run[n-1];for(const v of [yP(r[4]),yB(r[11])])svg+='<circle cx="'+at+'" cy="'+v+'" r="'+(i?3.4:5.4)+'" fill="'+colors[i]+'" stroke="white" stroke-width="1.1"/>'
+ });
+ const el=by('plot');el.setAttribute('viewBox','0 0 '+w+' '+h);el.innerHTML=svg;
+ el.onclick=e=>jump(Math.max(1,Math.min(340,Math.round((e.clientX-el.getBoundingClientRect().left-l)/width*340))));
+ by('cursorLabel').textContent='第 '+n+' 段　'+((n-1)/10).toFixed(1)+' – '+(n/10).toFixed(1)+' ms';
+ by('prev').disabled=n===1;by('next').disabled=n===340;
+ by('turn').textContent=p==='original'?'长停顿前的决定':'17.3 ms';
+ by('sliceRows').innerHTML=rows.map((run,j)=>{
+   let r=run[n-1], row='<tr><td class="'+(j?'gd':'rt')+'"><b>'+(j?'G':'RT')+'</b></td>';
+   for(let i=0;i<4;i++){
+     const val=(r[i]/1000000).toFixed(4);
+     row+='<td class="'+(r[i]>1120000?'lo':'')+'">'+(i===r[10]?'<b>'+val+'</b>':val)+'</td>'
+   }
+   return row+'<td>'+r[4]+' → '+(n<340?run[n][4]:'结束')+'</td><td>'+fmt(r[5])+'</td><td>'+r[6]+' / '+r[7]+'</td><td>'+r[8]+' / '+r[9]+'</td><td>'+fmt(r[11])+'</td></tr>'
+ }).join('');
+ const a=rows[0][n-1],b=rows[1][n-1];
+ by('obs').hidden=!observations[p+'_RT'];
+ if(!by('obs').hidden){
+   by('observedRows').innerHTML=['RT','G'].map((name,j)=>{
+     const q=observations[p+'_'+name][n-1],wait=rows[j][n-1][10];
+     const data=q.slice(0,4).map(v=>'<td class="'+(v<.9?'lo':'')+'">'+pct(v)+'</td>').join('');
+     const unit=v=>v==null?'无样本':v.toFixed(3);
+     return '<tr><td class="'+(j?'gd':'rt')+'"><b>'+name+'</b></td>'+data+'<td>CPU '+wait+'</td><td>CPU '+q[6].replaceAll('|','、')+'</td><td>'+unit(q[4])+'</td><td>'+unit(q[5])+'</td></tr>'
+   }).join('');
+ }
+ by('event').textContent='截至本段末，G 相对 RT 的累计发出机会差为 '+signed(b[12]-a[12])+'，累计完成量差为 '+signed(b[11]-a[11])+' 块。表中加粗值为该策略本段最大的 CPU 等待比。'
+ if(p==='original'&&n>=232&&n<=240){
+  const left=a[5]-a[6]-a[7];
+  by('event').textContent+=' RT 本段扣除视频后还剩 '+fmt(left)+' 次机会。第 232 段核 3 请求放慢。第 233 至 239 段保持在 68 周期，NPU 1 在第 234–236 段没有完成新块。';
+ }
+}
+function jump(n){by('segment').value=n;plot()}
+by('segment').oninput=plot;
+by('prev').onclick=()=>jump(Number(by('segment').value)-1);
+by('next').onclick=()=>jump(Number(by('segment').value)+1);
+by('first').onclick=()=>jump(by('phase').value==='half'?2:3);
+by('middle').onclick=()=>jump(170);
+by('turn').onclick=()=>jump(by('phase').value==='original'?232:173);
+by('end').onclick=()=>jump(340);
+by('phase').onchange=()=>jump(by('phase').value==='half'?177:3);
+const choice=()=>groups[Number(by('pickGroup').value)];
+function drawCompare(){
+ if(!groups.length||by('pairs').hidden)return;
+ const group=choice(),rows=group.idx.map(i=>source[i]),to=rows[1],from=rows[Number(by('pickBase').value)];
+ by('scenario').textContent=to.fps+' Hz · '+to.ph+' · 每块 '+to.cycles+' 周期 · 地址种子 '+to.seed+' · '+to.pol+' 仲裁 · 各自预热 50 μs，计量 34 ms';
+ by('pairRows').innerHTML=rows.map((r,i)=>'<tr'+(i===1?' class="demo"':'')+'><td><b>'+r.ctl+'</b></td><td>'+fmt(r.slots)+'</td><td>'+fmt(r.n0)+'</td><td>'+fmt(r.n1)+'</td><td><b>'+fmt(r.total)+'</b></td><td>'+r.gap.toFixed(3)+'</td><td>'+pct(r.ipc)+'</td><td>'+pct(r.worst_slice_ipc)+'</td><td>'+r.low_slices+'</td><td>'+r.isp_loss+' / '+r.display_loss+'</td><td class="'+(r.ok==='通过'?'pass':'fail')+'">'+r.ok+'</td></tr>').join('');
+ let detail='双段确认与'+from.ctl+'相比，';
+ if(from.ok==='通过'&&to.ok==='通过'&&from.total>0&&from.gap>0){
+  const signPct=n=>(n>0?'+':'')+pct(n);
+  detail+='总块数变化 '+signPct(to.total/from.total-1)+'，最长停顿变化 '+signPct(to.gap/from.gap-1)+'。最慢核 IPC 保留率变化 '+signed((to.ipc-from.ipc)*100)+' 个百分点，CPU 低段数变化 '+signed(to.low_slices-from.low_slices)+'。'
+ }else detail+='至少一种方式未通过验收，保留原始数值，跳过相对收益计算。';
+ by('compareStatus').textContent=detail;
+ drawDecision();
+}
+function drawDecision(){
+ if(!groups.length||by('pairs').hidden)return;
+ const g=choice(),v=g.feedback,s=Number(by('pickStep').value),idx=s-1;
+ const el=by('pairPlot'),w=Math.max(275,Math.round(el.getBoundingClientRect().width));
+ const x=i=>49+(w-74)*i/340,y=p=>197-(p-8)*158/60;
+ const line=(a,b,c,d,col='#d5e1e4')=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+col+'"/>';
+ let svg=drawText(49,20,'DMA 间隔（周期）')+drawText(w-24,20,'时间（ms）','end');
+ for(const p of [8,24,36,52,68])svg+=line(49,y(p),x(340),y(p))+drawText(39,y(p)+5,p,'end');
+ for(const j of (w<480?[0,85,170,255,340]:[0,50,100,150,200,250,300,340]))svg+=line(x(j),39,x(j),197)+drawText(x(j),219,j/10,'middle');
+ const pos=x(s-0.5);
+ svg+=line(pos,31,pos,202,'#905410');
+ for(let i=0;i<2;i++){
+  const color=i?'#056b59':'#24588e';
+  const steps=v[i].map((r,j)=>x(j)+','+y(r[0])+' '+x(j+1)+','+y(r[0])).join(' ');
+  svg+='<polyline stroke="'+color+'" stroke-width="2.8" fill="none" stroke-linejoin="round" '+(i?'stroke-dasharray="8 3"':'')+' points="'+steps+'"/>';
+  svg+='<circle cx="'+pos+'" cy="'+y(v[i][idx][0])+'" r="'+(i?3.3:5.6)+'" fill="'+color+'" stroke="white"/>'
+ }
+ el.setAttribute('viewBox','0 0 '+w+' 224');el.innerHTML=svg;
+ el.onclick=e=>setStep(Math.max(1,Math.min(340,1+Math.floor((e.clientX-el.getBoundingClientRect().left-49)*340/(w-74)))));
+ by('stepText').textContent='第 '+s+' 段　'+((s-1)/10).toFixed(1)+' – '+(s/10).toFixed(1)+' ms';
+ by('pairPrev').disabled=s===1;by('pairNext').disabled=s===340;
+ const signals={U:'超过 1.12',D:'低于 1.05',H:'在两阈值之间'};
+ by('decisionRows').innerHTML=v.map((rows,i)=>{
+  const [period,slots,signal,cpu,request]=rows[idx];
+  const mask=controller[g.idx[i]]?.mask, low=mask?[0,1,2,3].filter(k=>parseInt(mask[idx],16)&(1<<k)):[];
+  const who=mask?(low.length?'CPU '+low.join('、'):'无'):'—';
+  return '<tr><td class="'+(i?'gd':'rt')+'"><b>'+(i?'双段 C2':'单段 C1')+'</b></td><td>'+period+' 周期</td><td>'+fmt(slots)+'</td><td>CPU '+cpu+'</td><td>'+signals[signal]+'</td><td>'+(idx===0?'无上段':rows[idx-1][2]==='U'?'是':'否')+'</td><td>'+(s===340?'窗口结束':request+' 周期')+'</td><td class="'+(low.length?'fail':'')+'">'+who+'</td></tr>'
+ }).join('');
+ let line2='';
+ if(s===340)line2='第 340 段结束后没有下一段，末次决定没有应用。';
+ else if(s===g.first)line2='第一次决定不同。CPU '+v[1][idx][3]+' 的等待比超过 1.12。单段确认加 4 周期，双段确认还没有连续两段超限，维持当前间隔。实际速度从第 '+(s+1)+' 段开始分开。';
+ else {
+  line2=v.map((rows,i)=>{
+   const [p,,flag,,n]=rows[idx];
+   const desc=n>p?'放慢，间隔加 4':n<p?'加快，间隔减 4':i&&flag==='U'&&(!idx||rows[idx-1][2]!=='U')?'等待连续两段确认，维持原间隔':flag!=='H'?'已到调节边界，维持原间隔':'维持原间隔';
+   return (i?'C2 ':'C1 ')+desc+'。'
+  }).join(' ')
+ }
+ by('pairExplain').textContent=line2;
+}
+function setStep(n){by('pickStep').value=n;drawDecision()}
+if(groups.length){
+ options(by('pickGroup'),groups.map((g,i)=>[i,g.title]),'0');
+ by('pickStep').value=choice().first;
+ by('pickGroup').onchange=()=>{by('pickStep').value=choice().first;drawCompare()};
+ by('pickBase').onchange=drawCompare;
+ by('pickStep').oninput=drawDecision;
+ by('pairPrev').onclick=()=>setStep(Number(by('pickStep').value)-1);
+ by('pairNext').onclick=()=>setStep(Number(by('pickStep').value)+1);
+ by('pairFirst').onclick=()=>setStep(choice().first);
+ by('pairEnd').onclick=()=>setStep(340);
+}else document.querySelector('[data-page=pairs]').hidden=true;
+window.addEventListener('resize',()=>{plot();drawDecision()});
+</script>
+</body></html>

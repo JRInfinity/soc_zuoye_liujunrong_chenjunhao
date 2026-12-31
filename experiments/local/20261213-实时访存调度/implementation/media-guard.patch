@@ -1,0 +1,145 @@
+diff --git a/npu/TileNpu.py b/npu/TileNpu.py
+--- a/npu/TileNpu.py
++++ b/npu/TileNpu.py
+@@ -70,2 +70,3 @@
+     service = Param.Latency("80ns", "Estimated downstream service delay in dynamic ranking")
++    media_guard_tail = Param.Latency("0ns", "Response margin for the cumulative media guard, zero disables it")
+     trace = Param.Bool(False, "Print each grant for the two-tile check")
+diff --git a/npu/dma_budget.cc b/npu/dma_budget.cc
+--- a/npu/dma_budget.cc
++++ b/npu/dma_budget.cc
+@@ -2,2 +2,3 @@
+ 
++#include <algorithm>
+ #include <iostream>
+@@ -17,3 +18,7 @@
+       ADD_STAT(agedGrants, statistics::units::Count::get(), "Dynamic grants selected by aging"),
+-      ADD_STAT(npuRoundRobinReassignments, statistics::units::Count::get(), "NPU slots reassigned within the NPU group")
++      ADD_STAT(npuRoundRobinReassignments, statistics::units::Count::get(), "NPU slots reassigned within the NPU group"),
++      ADD_STAT(mediaGuardTriggers, statistics::units::Count::get(), "Slots with an at-risk media prefix"),
++      ADD_STAT(mediaGuardOverrides, statistics::units::Count::get(), "At-risk slots where the guard changed the winner"),
++      ADD_STAT(mediaGuardFromNpu, statistics::units::Count::get(), "Guard overrides of an NPU winner"),
++      ADD_STAT(mediaGuardOverAging, statistics::units::Count::get(), "Guard overrides of the dynamic aging winner")
+ {}
+@@ -29,2 +34,4 @@
+              "NPU round robin requires dynamic scheduling and multiple NPUs");
++    fatal_if(params.media_guard_tail && (!params.dynamic || params.streams.empty()),
++             "The media guard requires dynamic scheduling and a stream");
+ }
+@@ -40,2 +47,4 @@
+     ages.resize(sources.size());
++    if (params().media_guard_tail)
++        pendingMedia.reserve(params().streams.size());
+     for (auto *client : sources)
+@@ -58,2 +67,27 @@
+ 
++std::optional<unsigned>
++NpuDmaBudget::guardedMedia(Tick slot)
++{
++    pendingMedia.clear();
++    const unsigned firstStream = params().clients.size();
++    for (unsigned i = 0; i < params().streams.size(); ++i) {
++        if (const auto head = params().streams[i]->pendingMedia())
++            pendingMedia.emplace_back(head->deadline, firstStream + i, head->fragments);
++    }
++    std::sort(pendingMedia.begin(), pendingMedia.end());
++
++    const Tick now = curTick();
++    const Tick tail = params().media_guard_tail;
++    uint64_t prefix = 0;
++    for (const auto &[deadline, source, fragments] : pendingMedia) {
++        prefix += fragments;
++        // Test deadline <= now + prefix * slot + tail without tick overflow.
++        if (deadline <= now || deadline - now <= tail ||
++            prefix > (deadline - now - tail - 1) / slot) {
++            return std::get<1>(pendingMedia.front());
++        }
++    }
++    return std::nullopt;
++}
++
+ void
+@@ -95,2 +129,16 @@
+     const unsigned npus = params().clients.size();
++    if (params().media_guard_tail) {
++        if (const auto guard = guardedMedia(clockPeriod() * periodCycles)) {
++            ++stats.mediaGuardTriggers;
++            if (guard != selected) {
++                ++stats.mediaGuardOverrides;
++                if (selected && *selected < npus)
++                    ++stats.mediaGuardFromNpu;
++                if (bestAge)
++                    ++stats.mediaGuardOverAging;
++                bestAge = 0;
++                selected = guard;
++            }
++        }
++    }
+     if (params().npu_round_robin && selected && *selected < npus) {
+diff --git a/npu/dma_budget.hh b/npu/dma_budget.hh
+--- a/npu/dma_budget.hh
++++ b/npu/dma_budget.hh
+@@ -4,2 +4,3 @@
+ #include <vector>
++#include <tuple>
+ #include "base/statistics.hh"
+@@ -23,2 +24,3 @@
+     void step();
++    std::optional<unsigned> guardedMedia(Tick slot);
+ 
+@@ -31,2 +33,4 @@
+         statistics::Scalar npuRoundRobinReassignments;
++        statistics::Scalar mediaGuardTriggers, mediaGuardOverrides;
++        statistics::Scalar mediaGuardFromNpu, mediaGuardOverAging;
+     } stats;
+@@ -38,2 +42,3 @@
+     std::vector<unsigned> ages;
++    std::vector<std::tuple<Tick, unsigned, unsigned>> pendingMedia;
+ };
+diff --git a/npu/stream_dma.cc b/npu/stream_dma.cc
+--- a/npu/stream_dma.cc
++++ b/npu/stream_dma.cc
+@@ -173,2 +173,14 @@
+ 
++std::optional<StreamDma::PendingMedia>
++StreamDma::pendingMedia() const
++{
++    if (!realtime())
++        return std::nullopt;
++    const auto deadline = dmaDeadline();
++    if (!deadline)
++        return std::nullopt;
++    const unsigned bytes = lineBytes - lines[*candidate()].issued;
++    return PendingMedia{*deadline, bytes / 64 + (bytes % 64 != 0)};
++}
++
+ void
+diff --git a/npu/stream_dma.hh b/npu/stream_dma.hh
+--- a/npu/stream_dma.hh
++++ b/npu/stream_dma.hh
+@@ -25,2 +25,7 @@
+     std::optional<Tick> dmaDeadline() const override;
++    struct PendingMedia {
++        Tick deadline;
++        unsigned fragments;
++    };
++    std::optional<PendingMedia> pendingMedia() const;
+     void observeDmaChoice(bool selected) override;
+diff --git a/system.py b/system.py
+--- a/system.py
++++ b/system.py
+@@ -47,2 +47,3 @@
+     parser.add_argument("--dma-service", default="80ns")
++    parser.add_argument("--media-guard-tail", help="Enable the cumulative media guard with this response margin")
+     parser.add_argument("--stagger-slices", type=int, default=0)
+@@ -104,2 +105,5 @@
+         parser.error("Stagger must start the second NPU at an interior performance ROI boundary")
++    if args.media_guard_tail is not None and (args.dma_policy not in ("slack", "slack-npu-rr") or
++                                            not {"isp", "display"}.intersection(stream_types)):
++        parser.error("The media guard requires slack or slack-npu-rr with ISP or Display")
+     if args.feedback_baseline and (npu_count + len(stream_types) < 2 or cpu_count < 2 or args.mode != "performance"):
+@@ -228,2 +232,4 @@
+             system.dma_budget.service = args.dma_service
++            if args.media_guard_tail is not None:
++                system.dma_budget.media_guard_tail = args.media_guard_tail
+             if args.dma_policy == "slack-npu-rr":

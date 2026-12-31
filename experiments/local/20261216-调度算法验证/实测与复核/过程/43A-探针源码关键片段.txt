@@ -1,0 +1,198 @@
+== 发出资格掩码与轮转，选取真实编译源文件中两个不相连的片段 · 0377e998 ==
+void
+NpuDmaBudget::setProbeGate(unsigned mask, bool borrow)
+{
+    fatal_if(mask > 3 || params().clients.size() != 2 ||
+             params().streams.size() != 2 || !params().real_time ||
+             params().dynamic || params().media_guard_tail ||
+             params().npu_round_robin,
+             "Probe gate requires the two-NPU, two-stream static RT model");
+    probeMask = mask;
+    probeBorrow = borrow;
+}
+
+std::vector<uint64_t>
+NpuDmaBudget::probeGateSnapshot() const
+{
+    std::vector<uint64_t> result = {
+        curTick(), probeMask, probeBorrow, turn,
+        issueEvent.scheduled() ? issueEvent.when() : 0,
+        periodCycles, uint64_t(stats.slots.value()),
+        uint64_t(stats.grants.value()), probeNaturalIdle, probeGateIdle
+    };
+    const auto append = [&result](const auto &counts) {
+        result.insert(result.end(), counts.begin(), counts.end());
+    };
+    append(probeCandidates);
+    append(probeBlocked);
+    append(probeBorrowed);
+    append(probeGrants);
+    return result;
+}
+    const auto original = selected;
+    const bool audit = params().real_time && npus == 2 && sources.size() == 4;
+    if (audit) {
+        if (original)
+            ++probeCandidates[*original];
+        else
+            ++probeNaturalIdle;
+    }
+    if (original && *original < npus && (probeMask & (1U << *original))) {
+        ++probeBlocked[*original];
+        selected.reset();
+        const unsigned peer = 1 - *original;
+        if (probeBorrow && !(probeMask & (1U << peer)) &&
+            sources[peer]->dmaDeadline()) {
+            selected = peer;
+            ++probeBorrowed[peer];
+        } else {
+            ++probeGateIdle;
+        }
+    }
+    if (audit && selected)
+        ++probeGrants[*selected];
+    panic_if(selected && *selected < npus && (probeMask & (1U << *selected)),
+             "Masked NPU selected after probe gate");
+    for (unsigned index = 0; index < sources.size(); ++index)
+        sources[index]->observeDmaChoice(selected == index);
+    if (selected) {
+        ++stats.grants;
+        if (bestAge)
+            ++stats.agedGrants;
+        ages[*selected] = 0;
+        if (params().trace)
+            std::cout << "DMA_GRANT tick=" << curTick() << " client=" << *selected << '\n';
+        sources[*selected]->grantDma();
+    }
+    // An unused fixed slot expires. On a deadline tie, start with the next peer.
+    turn = (selected.value_or(original.value_or(turn)) + 1) % sources.size();
+    schedule(issueEvent, clockEdge(Cycles(periodCycles)));
+}
+
+== 读目标计量，设置与实际累计点两个片段 · 9b1188d3 ==
+void
+Cache::enableReadTargetProbe(std::string requestor, Tick epoch, Tick window)
+{
+    targetProbeId = system->lookupRequestorId(requestor);
+    fatal_if(targetProbeId >= system->maxRequestors() || !window,
+             "Invalid L1D target probe requestor or window");
+    targetProbeEpoch = epoch;
+    targetProbeWindow = window;
+}
+
+std::vector<uint64_t>
+Cache::readTargetSnapshot()
+{
+    fatal_if(!targetProbeWindow, "Read target probe is not enabled");
+    auto &native = *stats.cmd[MemCmd::ReadReq];
+    return {targetProbeCount, targetProbeLatency,
+            targetProbeCrossCount, targetProbeCrossLatency,
+            uint64_t(native.misses[targetProbeId].value()),
+            uint64_t(native.missLatency[targetProbeId].value())};
+}
+
+void
+                assert(tgt_pkt->req->requestorId() < system->maxRequestors());
+                stats.cmdStats(tgt_pkt)
+                    .missLatency[tgt_pkt->req->requestorId()] +=
+                    completion_time - target.recvTime;
+
+                if (targetProbeWindow && tgt_pkt->cmd == MemCmd::ReadReq &&
+                    tgt_pkt->req->requestorId() == targetProbeId &&
+                    curTick() > targetProbeEpoch) {
+                    const Tick delay = completion_time - target.recvTime;
+                    const Tick left = targetProbeEpoch +
+                        ((curTick() - targetProbeEpoch - 1) / targetProbeWindow)
+                        * targetProbeWindow;
+                    ++targetProbeCount;
+                    targetProbeLatency += delay;
+                    if (target.recvTime < left) {
+                        ++targetProbeCrossCount;
+                        targetProbeCrossLatency += delay;
+                    }
+                }
+
+== 内存控制器计量与快照 · e9ea71d7 ==
+void
+MemCtrl::recordProbeBurst(const MemPacket &packet, unsigned row_state,
+                          Tick column_at, unsigned burst_bytes)
+{
+    if (probeBySource.empty())
+        return;
+    const unsigned direction = packet.isRead() ? 0 : 1;
+    const auto id = packet.requestorId();
+    auto &source = probeBySource.at(id)[direction];
+    ++source.selected;
+    source.usefulBytes += packet.size;
+    source.burstBytes += burst_bytes;
+    source.latestColumn = std::max(source.latestColumn, column_at);
+    source.latestDataEnd = std::max(source.latestDataEnd, packet.readyTime);
+    const unsigned rank = packet.rank;
+    const unsigned bank = packet.bank;
+    const auto pair = std::make_pair(rank, bank);
+    auto &counters = probeBanks[{id, direction, rank, bank}];
+    ++counters[0];                  // Scheduled burst
+    ++counters.at(1 + row_state);  // Hit / no open row / different row
+    counters[4] += curTick() - packet.entryTime;
+    counters[5] += column_at - packet.entryTime;
+    counters[6] += packet.readyTime - packet.entryTime;
+    counters[7] += totalReadQueueSize;
+    counters[8] += totalWriteQueueSize;
+    counters[9] += packet.size;
+    if (row_state != 0) {
+        const auto before = probeOpeners.find(pair);
+        if (row_state == 2) {
+            const RequestorID opener = before != probeOpeners.end()
+                ? before->second : Request::invldRequestorId;
+            ++probeReplacements[{opener, id, rank, bank}];
+        }
+        probeOpeners[pair] = id;
+    }
+}
+
+std::vector<uint64_t>
+MemCtrl::probeMemorySnapshot() const
+{
+    std::vector<std::array<uint64_t, 2>> pending(probeBySource.size());
+    for (const auto &q : readQueue)
+        for (const auto *packet : q)
+            ++pending.at(packet->requestorId())[0];
+    for (const auto &q : writeQueue)
+        for (const auto *packet : q)
+            ++pending.at(packet->requestorId())[1];
+    std::vector<uint64_t> result = {curTick(), totalReadQueueSize,
+                                    totalWriteQueueSize, respQueue.size()};
+    for (size_t i = 0; i < probeBySource.size(); ++i) {
+        for (unsigned direction = 0; direction < 2; ++direction) {
+            const auto &s = probeBySource[i][direction];
+            result.insert(result.end(), {pending[i][direction],
+                s.latestColumn, s.latestDataEnd, s.ingress, s.forwardedOrMerged,
+                s.rejected, s.selected, s.usefulBytes, s.burstBytes});
+        }
+    }
+    return result;
+}
+
+std::vector<std::vector<uint64_t>>
+MemCtrl::probeBankSnapshot() const
+{
+    std::vector<std::vector<uint64_t>> rows;
+    for (const auto &[key, c] : probeBanks) {
+        const auto &[id, direction, rank, bank] = key;
+        auto &row = rows.emplace_back(std::initializer_list<uint64_t>{
+            id, direction, rank, bank});
+        row.insert(row.end(), c.begin(), c.end());
+    }
+    return rows;
+}
+
+std::vector<std::vector<uint64_t>>
+MemCtrl::probeEvictions() const
+{
+    std::vector<std::vector<uint64_t>> rows;
+    for (const auto &[key, count] : probeReplacements) {
+        const auto &[opener, issuer, rank, bank] = key;
+        rows.push_back({opener, issuer, rank, bank, count});
+    }
+    return rows;
+}
